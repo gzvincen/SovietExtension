@@ -5,6 +5,9 @@ NS_ASSUME_NONNULL_BEGIN
 // 不暴露收件人参数，媒体发送时必须重新验证当前账号。
 typedef BOOL (^YMRevokeMediaSubmission)(void);
 
+// 与 270604 的单条消息转发入口对应。文字已经包含在撤回说明中。
+FOUNDATION_EXPORT BOOL YMRevokeUsesNativeForward(uint32_t type);
+
 // 微信的 MessageWrap 属于调用方。跨线程只传递字符串和独立的原生转发对象。
 @interface YMRevokeForward : NSObject
 @property (nonatomic, copy) NSString *session;

@@ -81,7 +81,7 @@ static const MediaAPI *apiForImage(uintptr_t base) {
 
 static YMRevokeMediaSubmission prepare(const MediaAPI &api, const void *wrap, uint32_t type) {
     NSString *owner = YMVerifiedWeChatAccount();
-    if (!owner.length || !wrap || (type != 3 && type != 47) || ![YMRevokeForward enabled]) return nil;
+    if (!owner.length || !wrap || !YMRevokeUsesNativeForward(type) || ![YMRevokeForward enabled]) return nil;
     try {
         // 与微信单条转发的构造顺序一致。这里完成所有对原消息的访问。
         Message message = api.create();
@@ -94,6 +94,11 @@ static YMRevokeMediaSubmission prepare(const MediaAPI &api, const void *wrap, ui
         uint32_t copiedType = 0;
         memcpy(&copiedType, object + 0xF0, sizeof(copiedType));
         if (copiedType != type) return nil;
+        // 微信原生副本的子类型来自查询结果，不以 XML 中可编辑的标签选择发送方式。
+        uint32_t subtype = 0;
+        memcpy(&subtype, object + 0xF4, sizeof(subtype));
+        // 转账、红包和访问申请只保留说明，不能作为普通卡片重新发起。
+        if (type == 49 && (subtype == 84 || subtype == 103 || (subtype >= 2000 && subtype <= 2099))) return nil;
 
         auto batch = api.batch;
         auto subscribe = api.subscribe;
@@ -117,11 +122,11 @@ static YMRevokeMediaSubmission prepare(const MediaAPI &api, const void *wrap, ui
                     if (!task.action || ![current isEqualToString:YMVerifiedWeChatAccount()] ||
                         ![YMRevokeForward enabled]) return NO;
                     Observer observer;
-                    observer.error = [type](const std::exception_ptr &) {
-                        NSLog(@"[RevokeForward] media rejected type=%u", type);
+                    observer.error = [type, subtype](const std::exception_ptr &) {
+                        NSLog(@"[RevokeForward] media rejected type=%u subtype=%u", type, subtype);
                     };
-                    observer.completed = [type] {
-                        NSLog(@"[RevokeForward] media accepted type=%u", type);
+                    observer.completed = [type, subtype] {
+                        NSLog(@"[RevokeForward] media accepted type=%u subtype=%u", type, subtype);
                     };
                     auto subscription = subscribe(&task, &observer);
                     return YES;

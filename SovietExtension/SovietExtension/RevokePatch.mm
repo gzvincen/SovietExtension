@@ -4924,7 +4924,7 @@ static void YMRevokeX86CaptureFromCoReplace(uintptr_t outWrap,
             event.sentAt = (originCreateTimeSec || originCreateTimeMs)
                 ? YMFormatTimestamp(originCreateTimeSec, originCreateTimeMs) : @"";
             event.interceptedAt = YMFormatTimestamp(0, 0);
-            if ((originType == 3 || originType == 47) && !strcmp(profile->buildVersion, "270604")) {
+            if (YMRevokeUsesNativeForward(originType) && !strcmp(profile->buildVersion, "270604")) {
                 event.submitMedia = YMPrepareRevokeMedia270604(YMWeChatDylibSlide, outWrap, originType);
             }
             [event enqueueForCurrentAccount];

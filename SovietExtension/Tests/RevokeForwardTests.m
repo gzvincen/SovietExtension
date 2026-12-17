@@ -301,6 +301,44 @@ int main(void) {
         switchAfterText = NO;
         current = @"wxid_test_me";
         NSCAssert(mediaCount == 2 && received.count == 5, @"account changed between caption and media");
+
+        uint64_t testID = 1000;
+        for (NSArray *sample in @[
+            @[@34, @"<msg><voicemsg voicelength='2500' voiceurl='private'/></msg>", @"[语音]\n2.5 秒"],
+            @[@43, @"<msg><videomsg playlength='12' aeskey='private'/></msg>", @"[视频]\n12.0 秒"],
+            @[@62, @"<msg><videomsg playlength='3'/></msg>", @"[小视频]\n3.0 秒"],
+            @[@42, @"<msg nickname='小明' username='private'/>", @"[名片]\n小明"],
+            @[@48, @"<msg><location poiname='公园' label='西门'/></msg>", @"[位置]\n公园\n西门"],
+            @[@49, @"<appmsg><type>6</type><title>音频.m4a</title></appmsg>", @"[文件]\n音频.m4a"],
+            @[@49, @"<appmsg><type>5</type><title>文章</title></appmsg>", @"[链接]\n文章"],
+            @[@49, @"<appmsg><type>36</type><title>预约</title></appmsg>", @"[小程序]\n预约"],
+            @[@49, @"<appmsg><type>19</type><title>讨论</title></appmsg>", @"[聊天记录]\n讨论"],
+            @[@49, @"<appmsg><type>3</type><title>歌曲</title><dataurl>private</dataurl></appmsg>", @"[音乐]\n歌曲"],
+            @[@49, @"<appmsg><type>92</type><title>歌曲</title></appmsg>", @"[音乐]\n歌曲"],
+            @[@49, (@"<appmsg><type>51</type><finderFeed><nickname>频道</nickname><desc>内容</desc>"
+                     "<mediaList><url>private</url></mediaList></finderFeed></appmsg>"), @"[视频号]\n频道\n内容"],
+            @[@49, @"<appmsg><type>63</type><finderLive><nickname>主播</nickname></finderLive></appmsg>",
+                    @"[视频号直播]\n主播"]
+        ]) {
+            YMRevokeForward *item = event(@"123@chatroom", testID++);
+            item.type = [sample[0] unsignedIntValue];
+            item.content = [@"wxid_sender:\n" stringByAppendingString:sample[1]];
+            NSUInteger before = mediaCount;
+            NSUInteger captions = received.count;
+            item.submitMedia = ^BOOL{
+                NSCAssert([received.lastObject containsString:@"群聊：工作群 123@chatroom"] &&
+                          [received.lastObject hasSuffix:sample[2]] &&
+                          ![received.lastObject containsString:@"private"], @"safe caption before attachment");
+                mediaCount++;
+                return YES;
+            };
+            [item enqueueForCurrentAccount];
+            [item enqueueForCurrentAccount];
+            drain();
+            pendingGroup(@[groupTitle(@"123@chatroom", @"工作群", 0)]);
+            drain();
+            NSCAssert(mediaCount == before + 1 && received.count == captions + 1, @"one attachment per event");
+        }
         [YMRevokeForward setEnabled:NO];
         puts("RevokeForwardTests passed");
     }

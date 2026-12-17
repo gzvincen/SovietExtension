@@ -45,9 +45,24 @@ static NSString *YMActor(NSString *prompt) {
     return nil;
 }
 
+BOOL YMRevokeUsesNativeForward(uint32_t type) {
+    switch (type) {
+        case 3:                 // 图片
+        case 34:                // 语音
+        case 42: case 66: case 67: // 名片
+        case 43: case 62:       // 视频、旧版小视频
+        case 47:                // 表情
+        case 48:                // 位置
+        case 49:                // 文件、分享卡片、聊天记录、引用等
+            return YES;
+        default:
+            return NO;
+    }
+}
+
 static NSString *YMMessageLabel(uint32_t type) {
     NSDictionary *names = @{@3:@"图片", @34:@"语音", @42:@"名片", @43:@"视频", @47:@"表情",
-                            @48:@"位置", @49:@"文件或链接", @62:@"小视频"};
+                            @48:@"位置", @49:@"文件或链接", @62:@"小视频", @66:@"名片", @67:@"名片"};
     NSString *kind = names[@(type)] ?: [NSString stringWithFormat:@"消息类型 %u", type];
     return [NSString stringWithFormat:@"[%@]", kind];
 }
@@ -63,7 +78,10 @@ static NSString *YMCardField(NSXMLElement *parent, NSString *name) {
 
 static NSString *YMCardSummary(NSXMLElement *app) {
     NSInteger subtype = YMCardField(app, @"type").integerValue;
-    NSDictionary *labels = @{@5:@"[链接]", @6:@"[文件]", @33:@"[小程序]", @36:@"[小程序]", @57:@"[引用回复]"};
+    NSDictionary *labels = @{@2:@"[图片]", @3:@"[音乐]", @4:@"[视频]", @5:@"[链接]",
+                             @6:@"[文件]", @8:@"[表情]", @19:@"[聊天记录]", @24:@"[笔记]",
+                             @33:@"[小程序]", @36:@"[小程序]", @51:@"[视频号]", @57:@"[引用回复]",
+                             @63:@"[视频号直播]", @74:@"[文件]", @92:@"[音乐]", @130:@"[文件]", @131:@"[文件]"};
     NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:labels[@(subtype)] ?: YMMessageLabel(49)];
     NSString *title = YMCardField(app, @"title");
     if (title.length) [lines addObject:title];
@@ -80,6 +98,13 @@ static NSString *YMCardSummary(NSXMLElement *app) {
     } else {
         NSString *description = YMCardField(app, @"des");
         if (description.length && ![lines containsObject:description]) [lines addObject:description];
+        if (subtype == 51 || subtype == 63) {
+            NSXMLElement *feed = [app elementsForName:subtype == 51 ? @"finderFeed" : @"finderLive"].firstObject;
+            for (NSString *key in @[@"nickname", @"desc"]) {
+                NSString *value = YMCardField(feed, key);
+                if (value.length && ![lines containsObject:value]) [lines addObject:value];
+            }
+        }
         if (subtype == 5 || subtype == 0) {
             NSString *link = YMCardField(app, @"url");
             NSURLComponents *url = [NSURLComponents componentsWithString:link];
@@ -108,7 +133,7 @@ static NSString *YMMessageSummary(NSString *content, uint32_t type) {
     NSArray *paths = @[];
     switch (type) {
         case 48: paths = @[@"//location/@poiname", @"//location/@label"]; break;
-        case 42: paths = @[@"//msg/@nickname"]; break;
+        case 42: case 66: case 67: paths = @[@"//msg/@nickname"]; break;
         case 43: case 62: paths = @[@"//videomsg/@playlength"]; break;
         case 34: paths = @[@"//voicemsg/@voicelength"]; break;
     }
@@ -251,7 +276,7 @@ static NSArray<NSString *> *YMForwardParts(NSString *header, NSString *body) {
         }
         NSLog(@"[RevokeForward] submitted group=%d title=%d replacement=%d parts=%lu",
               self.isGroup, title.length > 0, self.replacement.length > 0, (unsigned long)messages.count);
-        if (self.type == 3 || self.type == 47) {
+        if (YMRevokeUsesNativeForward(self.type)) {
             // 两条消息共用上游去重逻辑。说明先排队，媒体由微信处理下载和发送。
             YMRevokeMediaSubmission send = self.submitMedia;
             self.submitMedia = nil;
