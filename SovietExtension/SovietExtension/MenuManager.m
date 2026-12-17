@@ -10,6 +10,7 @@
 #import "NSMenu+Action.h"
 #import "YMSwizzledHelper.h"
 #import "AutoLogin.h"
+#import "RevokeForward.h"
 
 // 运行时开/关表情抓取(定义在 RevokePatch.mm, 不需重启)。
 extern void YMEmojiSetCaptureEnabled(BOOL enabled);
@@ -39,6 +40,10 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
     SEL action = [menuItem action];
+    if (action == @selector(onForwardRevoke:)) {
+        menuItem.state = [YMRevokeForward enabled] ? NSControlStateValueOn : NSControlStateValueOff;
+        return [YMRevokeForward available];
+    }
     if (action == @selector(onViewEmojiSource:)) {
         // 「查看表情包信息源」只有抓取开启时才可用
         return [[NSUserDefaults standardUserDefaults] boolForKey:kEmojiCapture];
@@ -57,6 +62,12 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
     NSMenuItem *antiRevokeMenu = [self ym_toggleMenuItemWithTitle:@"消息防撤回"
                                                               key:kAntiRevoke
                                                            action:@selector(onAntiRevoke:)];
+    NSMenuItem *forwardRevokeMenu = [NSMenuItem menuItemWithTitle:@"将撤回消息发给自己"
+                                                          action:@selector(onForwardRevoke:)
+                                                          target:self
+                                                   keyEquivalent:@""
+                                                           state:NO];
+    forwardRevokeMenu.toolTip = @"开启消息防撤回并登录后，可将撤回信息发到当前账号的本人对话。";
     
     NSMenuItem *exitChatroomMenu = [self ym_toggleMenuItemWithTitle:@"退群监控"
                                                                 key:kExitChatroom
@@ -102,6 +113,7 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
     [subMenu addItems:@[
         antiUpdateMenu,
         antiRevokeMenu,
+        forwardRevokeMenu,
         exitChatroomMenu,
         useSystemWebMenu,
         autoLoginMenu,
@@ -134,6 +146,12 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
     [self ym_confirmToggleMenuItem:item
                    userDefaultsKey:kAntiRevoke
                    informativeText:@"重启微信生效"];
+}
+
+- (void)onForwardRevoke:(NSMenuItem *)item
+{
+    [YMRevokeForward setEnabled:![YMRevokeForward enabled]];
+    item.state = [YMRevokeForward enabled] ? NSControlStateValueOn : NSControlStateValueOff;
 }
 
 - (void)onExitChatroom:(NSMenuItem *)item

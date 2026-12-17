@@ -8,12 +8,14 @@
 //         -- MustangYM 2026-6-16
 
 #import "RevokePatch.h"
+#import "RevokeForward.h"
 #import "AntiUpdate.h"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <mach/mach.h>
 #import <mach/mach_vm.h>
 #import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <libkern/OSCacheControl.h>
 #import <unistd.h>
 #import <string.h>
@@ -118,6 +120,14 @@ typedef struct {
 } YMRevokeX86CallsiteLayout;
 
 typedef struct {
+    const char *imageUUID;
+    uintptr_t accountServiceVA;
+    uintptr_t notificationReplyVA;
+    size_t replacementOffset;
+    size_t memberOffset;
+} YMRevokeForwardLayout;
+
+typedef struct {
     uint8_t orderOut[10];
     uint8_t disableAnimation[13];
 } YMWindowVisibilityFingerprint;
@@ -183,6 +193,7 @@ typedef struct {
     YMMessageWrapLayout layout;
 
     YMRevokeHookMode hookMode;//4.1.10添加
+    YMRevokeForwardLayout forward;
 } YMWeChatAdaptProfile;
 
 /*
@@ -871,8 +882,19 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
             .originCreateTimeSecOffset = 0xFC,
             .originContentOffset = 0x118,
         },
-        .layout = { .messageWrapSize = 0x260 },
+        .layout = {
+            .messageWrapSize = 0x260,
+            .remoteUserOrSessionOffset = 0x18,
+            .selfUserOffset = 0x30,
+        },
         .hookMode = YMRevokeHookModeX86Callsite,
+        .forward = {
+            .imageUUID = "4C4C4411-5555-3144-A1CF-F7C450C96BBE",
+            .accountServiceVA = 0x42C4370,
+            .notificationReplyVA = 0x1CC1A20,
+            .replacementOffset = 0x1D0,
+            .memberOffset = 0x48,
+        },
     },
 };
 
@@ -4360,10 +4382,6 @@ static BOOL YMInsertDetailedAntiRevokeNoticeFromOrigin(std::string *sessionStrin
 
     std::string content = YMStdStringFromNSString(notice);
 
-    YMLog(@"[RevokeCallsite] insert detailed notice session=%s content=%s",
-          sessionString->c_str(),
-          content.c_str());
-
     int64_t result = 0;
     try {
         result = InsertPaySysMsgToSession(0, sessionString, &content);
@@ -4729,6 +4747,89 @@ static int64_t YMRevokeBlockNoticeHandler(int64_t a0, int64_t a1, int64_t a2,
 
 #pragma mark - 防撤回 x86 callsite 捕获（ARM 同机制：拦原消息查询，不动 DB）
 
+#if defined(__x86_64__)
+// Intel 版 libc++ 将短串长度放在首字节，长串指针放在 +16。
+// 对可选字段只读取已确认的偏移，不在进程里搜索联系人或消息。
+static NSString *YMForwardString(uintptr_t address) {
+    uint8_t header[24];
+    if (!YMSafeReadMemory(address, header, sizeof(header))) return @"";
+    if ((header[0] & 1) == 0) {
+        size_t length = header[0] >> 1;
+        if (length > 22) return @"";
+        return [[NSString alloc] initWithBytes:header + 1 length:length
+                                      encoding:NSUTF8StringEncoding] ?: @"";
+    }
+    size_t length;
+    uintptr_t data;
+    memcpy(&length, header + 8, sizeof(length));
+    memcpy(&data, header + 16, sizeof(data));
+    if (!length || length > 4096) return @"";
+    NSMutableData *copy = [NSMutableData dataWithLength:length];
+    if (!YMSafeReadMemory(data, copy.mutableBytes, length)) return @"";
+    return [[NSString alloc] initWithData:copy encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+static BOOL YMForwardImageMatches(const YMRevokeForwardLayout &layout) {
+    // 只有目标 dylib 已加载后才检查，避免启动早期缓存错误的缺失状态。
+    static dispatch_once_t once;
+    static BOOL matches = NO;
+    dispatch_once(&once, ^{
+        mach_header_64 header;
+        uintptr_t base = YMWeChatDylibSlide;
+        if (!YMSafeReadMemory(base, &header, sizeof(header)) || header.magic != MH_MAGIC_64) return;
+        uintptr_t cursor = base + sizeof(header);
+        for (uint32_t i = 0; i < header.ncmds; ++i) {
+            load_command command;
+            if (!YMSafeReadMemory(cursor, &command, sizeof(command)) ||
+                command.cmdsize < sizeof(command) ||
+                cursor + command.cmdsize > base + sizeof(header) + header.sizeofcmds) return;
+            if (command.cmd == LC_UUID) {
+                uuid_command uuid;
+                if (!YMSafeReadMemory(cursor, &uuid, sizeof(uuid))) return;
+                NSUUID *actual = [[NSUUID alloc] initWithUUIDBytes:uuid.uuid];
+                matches = [actual.UUIDString isEqualToString:@(layout.imageUUID)];
+                return;
+            }
+            cursor += command.cmdsize;
+        }
+    });
+    return matches;
+}
+#endif
+
+NSString *YMVerifiedWeChatAccount(void) {
+#if defined(__x86_64__)
+    const YMWeChatAdaptProfile *profile = YMGetActiveProfile();
+    if (!profile || !YMHasPatchedAntiRevoke || !YMWeChatDylibSlide ||
+        !profile->forward.imageUUID || !YMForwardImageMatches(profile->forward)) return nil;
+
+    SEL reply = NSSelectorFromString(@"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:");
+    Method method = class_getInstanceMethod(NSClassFromString(@"MMNotificationService"), reply);
+    if (!method || (uintptr_t)method_getImplementation(method) !=
+                       YMRuntimeAddress(profile->forward.notificationReplyVA)) return nil;
+
+    // 与本版灰条构造、撤回处理两处获取登录账号的方式一致。
+    // 账号只从微信当前服务读取，不接受从消息正文或会话中指定收件人。
+    using GetService = uintptr_t (*)(void);
+    using GetUsername = uintptr_t (*)(uintptr_t);
+    auto getService = (GetService)YMRuntimePointer(profile->forward.accountServiceVA);
+    if (!getService) return nil;
+    uintptr_t service = getService();
+    uintptr_t table = 0, getUsername = 0;
+    if (!YMSafeReadPointer(service, &table) || !table ||
+        !YMSafeReadPointer(table + 0x28, &getUsername) || !getUsername) return nil;
+    NSString *account = YMForwardString(((GetUsername)getUsername)(service));
+    if (!account.length || account.length > 128 || [account containsString:@"@"] ||
+        [account isEqualToString:@"filehelper"] ||
+        [account rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) {
+        return nil;
+    }
+    return account;
+#else
+    return nil;
+#endif
+}
+
 /*
  思路（对应 ARM 的 callsite hook，但用更安全的"换 call 目标"实现）：
  x86 4.1.10 CoReplaceOriginMessageByRevoke(0x2f93440) 里查原消息：
@@ -4768,10 +4869,7 @@ static void YMRevokeX86CaptureFromCoReplace(uintptr_t outWrap,
     }
     *((volatile uint8_t *)(outWrap + layout->resultHasValueOffset)) = 0;
 
-    YMLog(@"[X86Callsite] preserved origin svrId=%llu sessionPtr=0x%lx flagOffset=0x%lx",
-          (unsigned long long)svrId,
-          (unsigned long)sessionStringAddress,
-          (unsigned long)layout->resultHasValueOffset);
+    YMLog(@"[X86Callsite] preserved origin flagOffset=0x%lx", (unsigned long)layout->resultHasValueOffset);
 
     BOOL detailedNoticeReady =
         sessionStringAddress != 0 &&
@@ -4804,11 +4902,34 @@ static void YMRevokeX86CaptureFromCoReplace(uintptr_t outWrap,
     std::string *sessionString = (std::string *)sessionStringAddress;
     NSString *sessionText = YMNSStringFromStdString(sessionString);
 
-    YMLog(@"[X86Callsite] origin captured svrId=%llu type=%u session=%@ contentLen=%lu",
-          (unsigned long long)svrId, (unsigned int)originType,
-          sessionText ?: @"", (unsigned long)originContent.length);
+    YMLog(@"[X86Callsite] origin captured type=%u contentLen=%lu",
+          (unsigned int)originType, (unsigned long)originContent.length);
 
-    // 撤回人：1v1 时即会话对方(sessionText)。后续可从撤回上下文补 replacemsg 昵称。
+#if defined(__x86_64__)
+    if (profile->forward.imageUUID && [YMRevokeForward enabled]) {
+        @try {
+            // 同一撤回对象中的 replacemsg 是操作人提示，原消息的群成员字段是发送者。
+            // 管理员撤回他人消息时两者可能不同。
+            uintptr_t context = sessionStringAddress - layout->sessionOffset;
+            YMRevokeForward *event = [YMRevokeForward new];
+            event.session = sessionText;
+            event.serverID = svrId;
+            event.type = originType;
+            event.content = originContent;
+            event.replacement = YMForwardString(context + profile->forward.replacementOffset);
+            event.sender = YMForwardString(outWrap + profile->forward.memberOffset);
+            event.fromUser = YMForwardString(outWrap + profile->layout.remoteUserOrSessionOffset);
+            event.toUser = YMForwardString(outWrap + profile->layout.selfUserOffset);
+            event.sentAt = (originCreateTimeSec || originCreateTimeMs)
+                ? YMFormatTimestamp(originCreateTimeSec, originCreateTimeMs) : @"";
+            event.interceptedAt = YMFormatTimestamp(0, 0);
+            [event enqueueForCurrentAccount];
+        } @catch (NSException *exception) {
+            YMLog(@"[RevokeForward] failed to prepare event: %@", exception.name);
+        }
+    }
+#endif
+
     YMInsertDetailedAntiRevokeNoticeFromOrigin(sessionString,
                                                sessionText,
                                                svrId,

@@ -1,0 +1,191 @@
+// 在独立进程中用微信通知代理替身接收回复，不依赖登录或网络。
+#import "RevokeForward.h"
+#import <UserNotifications/UserNotifications.h>
+#import <objc/runtime.h>
+
+static NSString *current = @"wxid_test_me";
+static NSMutableArray<NSString *> *received;
+static void (^pendingGroup)(NSArray *);
+static id center;
+
+@interface UNNotification (TestNotification)
++ (instancetype)notificationWithRequest:(UNNotificationRequest *)request date:(NSDate *)date;
+@end
+
+static UNNotification *groupTitle(NSString *session, NSString *title, NSTimeInterval age) {
+    UNMutableNotificationContent *content = [UNMutableNotificationContent new];
+    content.title = title;
+    content.userInfo = @{@"chatname": session};
+    UNNotificationRequest *request = [UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+                                                                         content:content trigger:nil];
+    return [UNNotification notificationWithRequest:request date:[NSDate dateWithTimeIntervalSinceNow:-age]];
+}
+
+NSString *YMVerifiedWeChatAccount(void) { return current; }
+
+@interface MMNotificationService : NSObject <UNUserNotificationCenterDelegate>
+@end
+@implementation MMNotificationService
+- (void)userNotificationCenter:(UNUserNotificationCenter *)sender
+        didReceiveNotificationResponse:(UNNotificationResponse *)response
+        withCompletionHandler:(void (^)(void))finish {
+    NSCAssert([response isKindOfClass:UNTextInputNotificationResponse.class], @"expected text reply");
+    NSCAssert([response.notification.request.content.userInfo[@"chatname"] isEqual:@"wxid_test_me"],
+              @"recipient must be the original local account");
+    [received addObject:((UNTextInputNotificationResponse *)response).userText];
+    finish();
+}
+@end
+
+@interface TestCenter : NSObject
+@property (nonatomic, strong) MMNotificationService *delegate;
+@end
+@implementation TestCenter
++ (id)currentNotificationCenter { return center; }
+- (void)getDeliveredNotificationsWithCompletionHandler:(void (^)(NSArray *))callback {
+    pendingGroup = [callback copy];
+}
+@end
+
+static YMRevokeForward *event(NSString *session, uint64_t serverID) {
+    YMRevokeForward *e = [YMRevokeForward new];
+    e.session = e.fromUser = session;
+    e.toUser = current;
+    e.serverID = serverID;
+    e.content = @"会议安排:\n第二行";
+    e.type = 1;
+    e.replacement = @"“小李”撤回了一条消息";
+    e.sentAt = @"10:00";
+    e.interceptedAt = @"10:01";
+    return e;
+}
+
+static void drain(void) {
+    __block BOOL done = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{ done = YES; });
+    while (!done) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+}
+
+int main(void) {
+    @autoreleasepool {
+        SEL getCenter = @selector(currentNotificationCenter);
+        TestCenter *test = [TestCenter new];
+        test.delegate = [MMNotificationService new];
+        center = test;
+        method_setImplementation(class_getClassMethod(UNUserNotificationCenter.class, getCenter),
+                                 method_getImplementation(class_getClassMethod(TestCenter.class, getCenter)));
+        received = [NSMutableArray array];
+        [YMRevokeForward setEnabled:YES];
+        YMRevokeForward *direct = event(@"wxid_friend", 1);
+        [direct enqueueForCurrentAccount];
+        [direct enqueueForCurrentAccount];
+        drain();
+        NSCAssert(received.count == 1 && [received.lastObject containsString:direct.content] &&
+                  [received.lastObject containsString:@"小李"], @"direct message or deduplication");
+
+        YMRevokeForward *group = event(@"123@chatroom", 2);
+        group.replacement = @"管理员“小李”撤回了“小王”的一条消息";
+        group.sender = @"wxid_sender";
+        group.content = @"wxid_sender:\n内容";
+        [group enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[]);
+        drain();
+        NSCAssert(received.count == 2 && [received.lastObject containsString:group.replacement] &&
+                  [received.lastObject containsString:@"撤回人：小李\n"] &&
+                  [received.lastObject containsString:group.session] &&
+                  [received.lastObject containsString:@"原发送者：wxid_sender"] &&
+                  [received.lastObject hasSuffix:@"内容：内容"], @"preserve actor and group");
+
+        [event(@"123@chatroom", 3) enqueueForCurrentAccount];
+        drain();
+        current = @"wxid_another";
+        [YMRevokeForward setEnabled:YES];
+        pendingGroup(@[]);
+        drain();
+        [YMRevokeForward setEnabled:NO];
+        current = @"wxid_test_me";
+        [event(current, 4) enqueueForCurrentAccount];
+        YMRevokeForward *mismatch = event(@"wxid_friend", 5);
+        mismatch.toUser = @"wxid_another";
+        [mismatch enqueueForCurrentAccount];
+        [event(@"wxid_friend", 6) enqueueForCurrentAccount];
+        [YMRevokeForward setEnabled:NO];
+        drain();
+        NSCAssert(received.count == 2, @"reject self loop, account switch, mismatch and disabled queue");
+
+        [YMRevokeForward setEnabled:YES];
+        YMRevokeForward *card = event(@"wxid_friend", 7);
+        card.type = 49;
+        card.content = @"<msg><appmsg><title><![CDATA[报告.pdf]]></title><aeskey>private</aeskey></appmsg></msg>";
+        [card enqueueForCurrentAccount];
+        drain();
+        NSCAssert([received.lastObject containsString:@"报告.pdf"] &&
+                  ![received.lastObject containsString:@"private"], @"file summary");
+        [received removeAllObjects];
+        YMRevokeForward *longText = event(@"wxid_friend", 8);
+        longText.content = [@"中👨‍👩‍👦" stringByPaddingToLength:7200 withString:@"中👨‍👩‍👦" startingAtIndex:0];
+        [longText enqueueForCurrentAccount];
+        drain();
+        NSMutableString *all = [NSMutableString string];
+        for (NSString *text in received) {
+            NSCAssert(text.length < 2000 && [text canBeConvertedToEncoding:NSUTF8StringEncoding], @"invalid split");
+            [all appendString:[text substringFromIndex:NSMaxRange([text rangeOfString:@"）"])]];
+        }
+        NSCAssert(received.count > 1 && [all hasSuffix:longText.content], @"lost text");
+        [received removeAllObjects];
+        [event(@"123@chatroom", 9) enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[groupTitle(@"123@chatroom", @"新群名", 1),
+                       groupTitle(@"123@chatroom", @"旧群名", 60),
+                       groupTitle(@"999@chatroom", @"另一个群", 0)]);
+        drain();
+        NSCAssert(received.count == 1 && [received.lastObject containsString:@"新群名 123@chatroom"] &&
+                  [received.lastObject containsString:@"撤回人：小李"], @"wrong notification title or actor");
+        [event(@"456@chatroom", 10) enqueueForCurrentAccount];
+        drain();
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+        pendingGroup(@[]);
+        drain();
+        NSCAssert(received.count == 2 && [received.lastObject containsString:@"456@chatroom"],
+                  @"timeout must forward once even if the notification response is late");
+        YMRevokeForward *outgoing = event(@"456@chatroom", 11);
+        outgoing.fromUser = current;
+        outgoing.toUser = outgoing.session;
+        outgoing.replacement = @"群管理員「小張」撤回了你的訊息";
+        [outgoing enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[]);
+        drain();
+        NSCAssert(received.count == 3 && [received.lastObject containsString:@"撤回人：小張\n"] &&
+                  [received.lastObject containsString:@"原发送者：我\n"] &&
+                  [received.lastObject containsString:outgoing.replacement], @"admin recalled local message");
+        YMRevokeForward *unknown = event(@"456@chatroom", 12);
+        unknown.replacement = @"";
+        unknown.content = @"wxid_friend:\n原文";
+        [unknown enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[]);
+        drain();
+        NSCAssert(received.count == 4 && [received.lastObject containsString:@"撤回人：微信未提供"] &&
+                  [received.lastObject containsString:@"原发送者：wxid_friend\n"] &&
+                  [received.lastObject hasSuffix:@"内容：原文"], @"unknown actor must stay unknown");
+        for (NSNumber *type in @[@10000, @10002]) {
+            YMRevokeForward *system = event(@"wxid_friend", type.unsignedLongLongValue);
+            system.type = type.unsignedIntValue;
+            [system enqueueForCurrentAccount];
+        }
+        drain();
+        NSCAssert(received.count == 4, @"system messages must stay local");
+        YMRevokeForward *afterLogout = event(@"wxid_friend", 13);
+        [afterLogout enqueueForCurrentAccount];
+        current = nil;
+        drain();
+        current = @"wxid_test_me";
+        drain();
+        NSCAssert(received.count == 4, @"system messages and logout");
+        [YMRevokeForward setEnabled:NO];
+        puts("RevokeForwardTests passed");
+    }
+    return 0;
+}

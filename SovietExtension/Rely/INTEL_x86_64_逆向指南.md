@@ -333,6 +333,33 @@ All Windows 窗口恢复函数位于 `0x1287260`。本版 20 字节序言中的�
 安装后运行日志确认已匹配 270604，防撤回与窗口动画补丁均已加载。安装器通过了整包签名校验，
 主程序的沙盒 entitlements 与更新后的原版逐项一致。真实撤回的原文和灰条待实测。
 
+### 4.2.1 / 270604 转发到本人对话
+
+转发只在防撤回已加载、版本和 Intel 切片 UUID 匹配、当前账号单独开启时工作。
+原消息查询成功后，在调用栈内复制撤回提示、会话、原文、类型、时间及原消息收发方，
+不跨线程传递微信对象。撤回提示来自撤回上下文的 `replacemsg`，群消息的原发送者
+另列。管理员代撤时保留完整提示。群名称取同一会话最近的微信通知标题，
+无对应通知或查询超时仍标注群 ID。
+
+收件人取自微信当前登录账号。回到主线程后逐段核对登录账号和开关，
+只将文本交给微信本身的快捷回复处理器。会话、发送者、通知标题和消息内容都不能设置收件人。
+使用当前账号、会话和服务器消息 ID 在内存中去重，最多保留 512 条记录。
+在新版本没有核对账号来源和快捷回复入口前，应让 `forward` 为空。
+
+在仓库根目录运行以下离线测试。测试进程使用模拟账号和通知代理，不发出真实消息。
+
+```sh
+test_dir="$(mktemp -d)"
+clang -fobjc-arc -fblocks -framework Foundation -framework UserNotifications \
+    -I SovietExtension/SovietExtension SovietExtension/SovietExtension/RevokeForward.m \
+    SovietExtension/Tests/RevokeForwardTests.m -o "$test_dir/forward-tests" &&
+    "$test_dir/forward-tests"
+```
+
+本机联调已在 Mac 微信本人对话列表看到模拟文字的「【拦截撤回】」预览。
+日志中的 `submitted` 只表示请求已交给微信。真实验收时，在另一个账号分别向私聊和群聊
+发送测试文字并撤回，核对原会话保留原文和灰条，手机的本人对话各收到一次对应记录。
+
 ## 需要逆向填入的字段
 
 文件：`SovietExtension/RevokePatch.mm`，`#elif defined(__x86_64__)` 分支下对应版本的 profile。
