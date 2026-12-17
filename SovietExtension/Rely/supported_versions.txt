@@ -28,3 +28,9 @@
 
 4.1.10.53|4.1.10|268853|Tested on Mac WeChat 4.1.10.53
 4.1.12.x|4.1.12|269340|Intel x86_64 anti-revoke and detailed notice runtime tested
+4.1.13|4.1.13|269631|Intel x86_64 anti-revoke hook install verified; revoke-flow test pending
+4.1.15|4.1.15|270102|Intel x86_64 anti-revoke and detailed notice hook installation verified
+4.1.15|4.1.15|270135|Intel x86_64 anti-revoke and detailed notice hook installation verified
+4.2.0|4.2.0|270348|Intel x86_64 anti-revoke and detailed notice runtime tested; All Windows fix verified
+4.2.0|4.2.0|270353|Intel x86_64 anti-revoke and detailed notice runtime tested; All Windows restore verified
+4.2.1|4.2.1|270604|Intel x86_64 anti-revoke and All Windows hooks loaded; revoke-flow test pending

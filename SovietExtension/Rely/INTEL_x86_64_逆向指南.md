@@ -13,7 +13,7 @@
 | 苏维埃助手菜单 | ✅ | 纯 Cocoa，架构无关 |
 | x86_64 补丁原语 | ✅ | `YMPatchX86ReturnYES` / `YMPatchX86AbsoluteJump` |
 | x86_64 安全护栏 | ✅ | 地址未填时自动跳过补丁，**不会乱写、不崩溃** |
-| **防撤回 (Anti-Revoke)** | ✅ | 4.1.10、4.1.12 / 269340 的核心拦截和详细灰条均已实测 |
+| **防撤回 (Anti-Revoke)** | ✅ | 4.1.10、4.1.12 / 269340 和 4.2.0 / 270348 已实测；其他适配版本的验证状态见下文 |
 | **真·多开 (Multi-Open)** | ✅ / 部分 | 4.1.10 已适配；4.1.12 地址尚未确认，安全跳过 |
 
 ## 为什么不能直接复用 arm64 的地址
@@ -95,6 +95,243 @@ originContentOffset       = 0x130
 
 安装补丁前还会校验 callsite 前 28 字节的四条参数准备指令、`svrId/session` 偏移以及
 `E8` opcode。地址或结构不匹配时会拒绝写入，避免误 patch 其他调用。
+
+## 4.1.13 / 269631 防撤回适配（2026-09-12）
+
+当前 Intel 微信信息：
+
+```text
+CFBundleShortVersionString = 4.1.13
+CFBundleVersion = 269631
+wechat.dylib SHA-256 = 964f653977f7e6d00400804eb492e230528c8e8e0653db6300e9b913e49973a9
+```
+
+在 x86_64 切片中用 4.1.12 的四条参数准备指令作为结构指纹，全文件唯一命中新版
+`CoReplaceOriginMessageByRevoke` 等价函数：
+
+```text
+函数入口：          0x373d590
+原消息查询 callsite：0x373dfdb
+真实查询函数：      0x3312a90
+```
+
+调用点反汇编：
+
+```asm
+373dfbf: mov rdx, [rbp-0x680]
+373dfc6: mov rcx, [rdx+0x1c8]   ; svrId
+373dfcd: add rdx, 0x1e8         ; session std::string*
+373dfd4: lea rdi, [rbp-0x960]   ; outWrap
+373dfdb: call 0x3312a90
+```
+
+4.1.13 的关键布局继续漂移：
+
+| 字段 | 4.1.12 | 4.1.13 |
+|---|---:|---:|
+| context 中的 `svrId` | `0x198` | `0x1c8` |
+| session 参数 | `0x1b8` | `0x1e8` |
+| 查询结果有效 / UI 替换标志 | `0x270` (624) | `0x278` (632) |
+| 查询结果拷贝大小 | `0x278` | `0x280` |
+
+新版函数在查询前以 `mov edx, 0x280` 拷贝结果模板，查询后检查
+`cmp byte ptr [rbp-0x6e8], 1`；结果对象位于 `[rbp-0x960]`，因此有效标志偏移为
+`0x278`。MessageWrap 的既有 type/time/content 字段仍是 `0x108/0x100/0x114/0x130`，
+新增空间位于结构尾部。
+
+详细灰条插入函数为 `0x476e1c0`。其入口分别保存 `rsi=session`、`rdx=content`，随后
+构造大小为 `0x278`、type=10000 的 MessageWrap，并引用位于 `0x8f08150` 的完整 XML
+模板。这与 4.1.12 的调用约定和字段写入方式一致。
+
+以上地址和布局已由当前安装包的 x86_64 静态指令交叉验证。插件安装后，运行日志确认
+profile 精确匹配、callsite 指纹校验通过，并将原查询函数 `slide+0x3312a90` 记录为 wrapper
+的回调目标；微信进程保持正常运行。仍需用真实撤回消息完成端到端验证，重点检查日志中的
+`[X86Callsite] preserved origin`、`origin captured` 和 `insert detailed notice result`。
+
+## 4.1.15 / 270102 防撤回适配（2026-09-29）
+
+当前 Intel 微信信息：
+
+```text
+CFBundleShortVersionString = 4.1.15
+CFBundleVersion = 270102
+wechat.dylib universal SHA-256 = d89434bb90b65991aa35a32e6b48a5825b0b1906e7142b12387c32fd76996b94
+wechat.dylib x86_64 SHA-256 = f836cc18cae12b4bc272e1383d452a0195b8b72a383174c716c77cbd560cd75d
+```
+
+用四条参数准备指令扫描 x86_64 切片，全文仍唯一命中撤回原消息查询路径：
+
+```text
+原消息查询 callsite：0x394bdab
+真实查询函数：      0x35210f0
+```
+
+```asm
+394bd8f: mov rdx, [rbp-0x680]
+394bd96: mov rcx, [rdx+0x1c8]   ; svrId
+394bd9d: add rdx, 0x1e8         ; session std::string*
+394bda4: lea rdi, [rbp-0x960]   ; outWrap
+394bdab: call 0x35210f0
+```
+
+该函数查询前仍拷贝 `0x280` 字节模板，查询后比较 `[rbp-0x6e8]`，因此
+`resultHasValueOffset=0x278`。`svrId/session` 偏移仍为 `0x1c8/0x1e8`，已有
+type/time/content 字段仍为 `0x108/0x100/0x114/0x130`。
+
+详细灰条插入函数为 `0x49a44c0`。入口保存 `rsi=session`、`rdx=content`，
+构造 `0x278` 字节 MessageWrap，设置 `type=10000`，并使用
+`<sysmsg type="%s"><content><![CDATA[%s]]></content></sysmsg>` 模板生成本地系统消息。
+与 4.1.13 调用约定和对象布局一致。
+
+以上地址和布局已静态交叉验证。安装后运行日志进一步确认 profile 精确匹配、
+callsite 指纹通过并成功改写调用目标。仍需用真实撤回消息验证原消息保留和详细灰条。
+
+## 4.1.15 / 270135 防撤回适配（2026-10-19）
+
+当前 Intel 微信信息：
+
+```text
+CFBundleShortVersionString = 4.1.15
+CFBundleVersion = 270135
+wechat.dylib universal SHA-256 = 5f5a81c4d8b000dec1c7203738fc4dba75ce752b55874fc1b6b5869f9dfb1027
+wechat.dylib x86_64 SHA-256 = cd8ce72380872b29379a65aab492bc7d28344cca29dbc306af2c829a6584e9b9
+```
+
+四条参数准备指令在 x86_64 切片中仍然只有一处匹配：
+
+```text
+原消息查询 callsite：0x3a8b96b
+真实查询函数：      0x3660ec0
+```
+
+```asm
+3a8b94f: mov rdx, [rbp-0x680]
+3a8b956: mov rcx, [rdx+0x1c8]   ; svrId
+3a8b95d: add rdx, 0x1e8         ; session std::string*
+3a8b964: lea rdi, [rbp-0x960]   ; outWrap
+3a8b96b: call 0x3660ec0
+```
+
+查询前仍拷贝 `0x280` 字节模板，查询后比较 `[rbp-0x6e8]`；因此对象大小、
+有效标志和已有消息字段布局与 build 270102 完全一致。
+
+详细灰条插入函数漂移到 `0x4b0b880`。其入口仍保存 `rsi=session`、
+`rdx=content`，构造 `0x278` 字节 MessageWrap，设置 `type=10000`，并引用完整
+`<sysmsg type="%s"><content><![CDATA[%s]]></content></sysmsg>` 模板。
+
+以上地址和布局已静态交叉验证。安装后运行日志确认 profile 精确匹配、
+callsite 指纹通过并成功改写调用目标。仍需用真实撤回消息完成端到端验证。
+
+## 4.2.0 / 270348 防撤回适配（2026-11-02）
+
+```text
+CFBundleShortVersionString = 4.2.0
+CFBundleVersion = 270348
+wechat.dylib universal SHA-256 = 8180e3d032ca7e5e5136a17d117370143aae562686d37eec26af8215b3970cc2
+wechat.dylib x86_64 SHA-256 = 7bac2a0d38b18607957e7058664449f3798e8dd95acd600860c9053c9aceb445
+```
+
+四条参数准备指令在 x86_64 切片中唯一匹配，所在撤回处理函数入口为 `0x3bb66a0`：
+
+```asm
+3bb70cf: mov rdx, [rbp-0x680]
+3bb70d6: mov rcx, [rdx+0x1c8]   ; svrId
+3bb70dd: add rdx, 0x1e8         ; session std::string*
+3bb70e4: lea rdi, [rbp-0x960]   ; outWrap
+3bb70eb: call 0x378d470        ; lookup
+```
+
+查询前 `0x3bb7089` 仍以 `edx=0x280` 复制结果模板，查询后 `0x3bb7180` 比较
+`[rbp-0x6e8]`，因此结果标志仍为 `outWrap+0x278`，上一版的 `svrId/session`
+与有效标志布局不变。
+
+详细灰条函数为 `0x4c59f90`，入口保存 `rsi=session`、`rdx=content`，构造
+`0x278` 字节的 MessageWrap 并设置 `type=10000`，引用 `0x9583100` 的完整
+sysmsg/CDATA XML 模板。`SetMsgType(0x561cdc0)` 同时写入 `+0x0c` 和 `+0x108`；
+灰条函数的时间和内容写入位置确认 ms/sec/content 仍为 `0x100/0x114/0x130`。
+
+All Windows 动画修复同步适配：原生恢复函数为 `0x140a280`，前 20 字节仍是
+完整的位置无关指令，但栈大小从 `0x308` 变为 `0x318`。首次主窗口 `orderOut:`
+参数准备位置为入口 `+0xfe4`，关闭动画的参数准备位置为 `+0x1173`。
+第二参数仍为 chatWindowsOnly，按 `0x200` 标志筛选窗口。这三个校验字段改为按 profile
+保存，保留 4.1.15 / 270135 的原有参数。
+
+安装后运行日志确认 profile 精确匹配、防撤回指纹通过并成功改写查询调用点，
+窗口动画修复也已通过指纹并安装。微信已正常登录，防撤回开关开启、整包签名检查通过，
+签名后 entitlements 与注入前完全一致。
+
+用另一个账号发送普通文字后撤回，用户已确认原文保留、灰条正常。日志同时记录
+`preserved origin`、`origin captured type=1 contentLen=7` 和非零的
+`insert detailed notice result`，本版已通过真实撤回的端到端验证。
+本次运行日志：`/tmp/wechat-4.2.0-270348-runtime.log`。
+
+## 4.2.0 / 270353 防撤回适配（2026-11-09）
+
+```text
+CFBundleShortVersionString = 4.2.0
+CFBundleVersion = 270353
+wechat.dylib universal SHA-256 = d61eab4f61523936f84e3c98f57395edb15e45d3cd4291adb363e44e63375c98
+wechat.dylib x86_64 SHA-256 = c2fd436ebc20774e92ff60d7f687c07f706357333e739eef31b381ad5222db50
+```
+
+更新后主程序已不再加载插件，需要重新注入。x86_64 切片中的撤回查询指纹唯一匹配，
+所在函数入口为 `0x3bb9720`：
+
+```asm
+3bba14f: mov rdx, [rbp-0x680]
+3bba156: mov rcx, [rdx+0x1c8]   ; svrId
+3bba15d: add rdx, 0x1e8         ; session std::string*
+3bba164: lea rdi, [rbp-0x960]   ; outWrap
+3bba16b: call 0x37904f0        ; lookup
+```
+
+查询前 `0x3bba109` 以 `edx=0x280` 复制模板，查询后 `0x3bba200` 比较
+`[rbp-0x6e8]`；结果标志仍为 `outWrap+0x278`。
+详细灰条函数漂移到 `0x4c5d2c0`，入口仍保存 `rsi=session`、`rdx=content`，
+复制 `0x278` 字节并设置 type=10000，引用 `0x9587050` 的完整 sysmsg/CDATA 模板。
+`SetMsgType(0x56200e0)` 的写入以及灰条函数的时间、内容位置确认
+type/ms/sec/content 仍为 `0x108/0x100/0x114/0x130`。
+
+窗口批量恢复入口漂移到 `0x140c840`，20 字节序言及 `+0xfe4` 的 orderOut 参数、
+`+0x1173` 的关闭动画参数指纹均匹配；栈大小仍为 `0x318`。
+第二参数仍通过 `0x200` 标志筛选聊天窗口，因此同步保留 All Windows 闪动修复。
+
+已编译 universal framework 并重新注入。微信启动日志确认精确匹配本 build，
+`[X86Callsite] install success` 和 `[WindowVisibility] installed` 均已出现。
+微信已正常登录，防撤回开关保持开启。整包签名检查通过，安装前后 entitlements
+完全一致，原始沙盒权限保留；安装的插件二进制与本次编译产物一致。
+干净主程序备份位于 `~/Library/Application Support/SovietExtension/backups/WeChat.backup.4.2.0.270353`。
+
+All Windows 后台唤出已实测，日志确认进入无隐藏动画的恢复路径；主窗口透明度
+保持 `1.000`，356 次采样未见中间透明度。
+
+用户已确认真实撤回测试正常。运行日志同时记录一次 `preserved origin`、
+`origin captured type=1 contentLen=7` 以及非零的 `insert detailed notice result`，
+确认原文保留和详细灰条插入路径均已执行，本 build 的防撤回已通过端到端验证。
+运行日志：`/tmp/wechat-4.2.0-270353-runtime.log`；窗口采样：
+`/tmp/wechat-4.2.0-270353.xBUWQW/window-background.log`。
+
+## 4.2.1 / 270604 防撤回适配（2026-12-03）
+
+`wechat.dylib` 的 universal SHA-256 为 `99bc904a37bd49f01f09a3086d8eb62185ebaaa8147721239fb00f555c2d0e51`，
+x86_64 切片为 `eb61a486be3987a1f63be905ed1a690e848f5a2d6a3288d0dc9012b78300ce67`。
+
+撤回函数 `0x311c090` 在 `0x311c7fa` 调用原消息查询 `0x2d8b970`。四条参数准备指令在此切片中唯一匹配。
+svrId 和 session 仍位于上下文的 `+0x1c8` 和 `+0x1e8`。结果缓冲区从 `rbp-0x928` 开始，
+长度为 `0x268`。查询函数在成功和失败分支分别将 `+0x260` 写为 1 和 0，调用方在
+`0x311c88f` 检查同一字节（`rbp-0x6c8`）。270353 的标志偏移 `0x278` 已超出新版缓冲区。
+
+详细灰条函数 `0x4088a20` 的第二、三参数分别为会话和内容。它构造大小为 `0x260`
+的 MessageWrap，通过 `0x4831080` 将消息设为类型 10000，使用 `0x7432f30` 的 sysmsg CDATA 模板。
+以对象起点 `rbp-0x3d0` 为基准，核对类型设置函数以及正文、秒时间、毫秒时间的写入指令，
+得到类型 `+0xf0`、正文 `+0x118`、秒 `+0xfc`、毫秒 `+0xe8`。
+
+All Windows 窗口恢复函数位于 `0x1287260`。本版 20 字节序言中的栈大小为 `0x308`，
+`orderOut:` 和 `setAnimationBehavior:` 参数准备指令位于 `+0xcb5` 和 `+0xe38`。
+两处调用均改用 rbx 保存 selector，按 build 选择并检查完整的指令指纹。
+
+安装后运行日志确认已匹配 270604，防撤回与窗口动画补丁均已加载。安装器通过了整包签名校验，
+主程序的沙盒 entitlements 与更新后的原版逐项一致。真实撤回的原文和灰条待实测。
 
 ## 需要逆向填入的字段
 

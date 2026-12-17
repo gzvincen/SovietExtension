@@ -10,6 +10,7 @@
 #import "RevokePatch.h"
 #import "AntiUpdate.h"
 #import <Foundation/Foundation.h>
+#import <AppKit/AppKit.h>
 #import <mach/mach.h>
 #import <mach/mach_vm.h>
 #import <mach-o/dyld.h>
@@ -116,6 +117,18 @@ typedef struct {
     size_t originContentOffset;
 } YMRevokeX86CallsiteLayout;
 
+typedef struct {
+    uint8_t orderOut[10];
+    uint8_t disableAnimation[13];
+} YMWindowVisibilityFingerprint;
+
+typedef struct {
+    uint32_t stackSize;
+    size_t orderOutOffset;
+    size_t disableAnimationOffset;
+    const YMWindowVisibilityFingerprint *fingerprint;
+} YMWindowVisibilityLayout;
+
 #pragma mark - 微信版本适配配置
 
 /*
@@ -156,6 +169,10 @@ typedef struct {
     uintptr_t revokeDeleteMessagesVA;
 
     uintptr_t openURLWebViewKindVA;
+
+    // macOS 批量恢复窗口的原生 ShowMainWindow。0 = 未适配闪动修复。
+    uintptr_t showMainWindowVA;
+    YMWindowVisibilityLayout windowVisibility;
 
     // 表情包信息源：收/构造消息的函数入口 VA（entry detour 观察每条消息的 MessageWrap）。
     // 0 = 未逆向，安装时安全跳过（不会崩）。需用 lldb 在目标版本上确认真实入口后填入。
@@ -374,6 +391,16 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
 
 #elif defined(__x86_64__)
 
+// 编译器为窗口对象和 selector 分配的寄存器随 build 变化。
+static const YMWindowVisibilityFingerprint YMWindowFingerprint270135 = {
+    .orderOut = {0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFE, 0x31, 0xD2, 0xFF, 0x15},
+    .disableAnimation = {0xBA, 0x02, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xE7, 0x4C, 0x89, 0xFE, 0xFF, 0x15},
+};
+static const YMWindowVisibilityFingerprint YMWindowFingerprint270604 = {
+    .orderOut = {0x4C, 0x89, 0xFF, 0x48, 0x89, 0xDE, 0x31, 0xD2, 0xFF, 0x15},
+    .disableAnimation = {0xBA, 0x02, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xE7, 0x48, 0x89, 0xDE, 0xFF, 0x15},
+};
+
 /*
  x86_64 地址表。
  4.1.10 已完成防撤回、详细提示和多开；4.1.12 已完成防撤回和详细提示。
@@ -517,6 +544,335 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
         .layout = {
             .messageWrapSize = 624,
         },
+    },
+
+    {
+        .displayName = "Mac WeChat 4.1.13 x86_64 / 269631",
+
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.1.13",
+        .buildVersion = "269631",
+
+        // CoReplaceOriginMessageByRevoke(0x373d590) 中查询原消息的唯一调用点：
+        //   0x373dfbf mov rdx,[rbp-0x680]
+        //   0x373dfc6 mov rcx,[rdx+0x1c8]   ; svrId
+        //   0x373dfcd add rdx,0x1e8         ; session std::string*
+        //   0x373dfd4 lea rdi,[rbp-0x960]   ; outWrap
+        //   0x373dfdb call 0x3312a90        ; lookup
+        // 查询前的模板拷贝大小为 0x280，查询后的有效标志位于
+        // [rbp-0x6e8]，相对 outWrap 正好是 0x278。
+        .hookMode = YMRevokeHookModeX86Callsite,
+        .hookPointerVA = 0x373DFDB,
+
+        // 详细灰条插入函数。入口保存 rsi=session、rdx=content，构造
+        // 0x278 字节、type=10000 的 MessageWrap，并引用 0x8f08150 的
+        // `<sysmsg ... CDATA>` 模板；调用约定与 4.1.12 保持一致。
+        .rawMessageTemplateVA = 0,
+        .messageWrapFromRawVA = 0,
+        .messageWrapDestructVA = 0,
+        .insertPaySysMsgToSessionVA = 0x476E1C0,
+
+        .YMMultiOpenTryPreventMultiInstanceVA = 0,
+        .YMGetMainWeixinProcessCountVA = 0,
+
+        .groupExitDBApplyVA = 0,
+        .groupExitFMessagePreVA = 0,
+        .groupExitUpdateSessionCacheVA = 0,
+        .groupExitMemberDataListVA = 0,
+        .groupExitChatroomInfoOperatorVA = 0,
+
+        .revokeOriginCallsiteAfterQueryVA = 0,
+        .revokeOriginCallsiteContinueVA = 0,
+        .revokeOriginCallsiteZeroBranchVA = 0,
+        .revokeDeleteMessagesVA = 0,
+
+        .openURLWebViewKindVA = 0,
+        .emojiMsgHandlerVA = 0,
+
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x278,
+
+            // MessageWrap 新增了尾部字段，既有的 type/time/content 字段未漂移。
+            .originTypeOffset = 0x108,
+            .originCreateTimeMsOffset = 0x100,
+            .originCreateTimeSecOffset = 0x114,
+            .originContentOffset = 0x130,
+        },
+
+        .layout = {
+            .messageWrapSize = 632,
+        },
+    },
+
+    {
+        .displayName = "Mac WeChat 4.1.15 x86_64 / 270102",
+
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.1.15",
+        .buildVersion = "270102",
+
+        // CoReplaceOriginMessageByRevoke 等价函数中的原消息查询调用点：
+        //   0x394bd8f mov rdx,[rbp-0x680]
+        //   0x394bd96 mov rcx,[rdx+0x1c8]   ; svrId
+        //   0x394bd9d add rdx,0x1e8         ; session std::string*
+        //   0x394bda4 lea rdi,[rbp-0x960]   ; outWrap
+        //   0x394bdab call 0x35210f0        ; lookup
+        // 查询前仍复制 0x280 字节模板；查询后检查 [rbp-0x6e8]，
+        // 因此 outWrap 的有效标志偏移继续为 0x278。
+        .hookMode = YMRevokeHookModeX86Callsite,
+        .hookPointerVA = 0x394BDAB,
+
+        // 构造 0x278 字节、type=10000 的 MessageWrap，并以
+        // rsi=session、rdx=content 生成本地系统消息。
+        .rawMessageTemplateVA = 0,
+        .messageWrapFromRawVA = 0,
+        .messageWrapDestructVA = 0,
+        .insertPaySysMsgToSessionVA = 0x49A44C0,
+
+        .YMMultiOpenTryPreventMultiInstanceVA = 0,
+        .YMGetMainWeixinProcessCountVA = 0,
+
+        .groupExitDBApplyVA = 0,
+        .groupExitFMessagePreVA = 0,
+        .groupExitUpdateSessionCacheVA = 0,
+        .groupExitMemberDataListVA = 0,
+        .groupExitChatroomInfoOperatorVA = 0,
+
+        .revokeOriginCallsiteAfterQueryVA = 0,
+        .revokeOriginCallsiteContinueVA = 0,
+        .revokeOriginCallsiteZeroBranchVA = 0,
+        .revokeDeleteMessagesVA = 0,
+
+        .openURLWebViewKindVA = 0,
+        .emojiMsgHandlerVA = 0,
+
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x278,
+
+            .originTypeOffset = 0x108,
+            .originCreateTimeMsOffset = 0x100,
+            .originCreateTimeSecOffset = 0x114,
+            .originContentOffset = 0x130,
+        },
+
+        .layout = {
+            .messageWrapSize = 632,
+        },
+    },
+
+    {
+        .displayName = "Mac WeChat 4.1.15 x86_64 / 270135",
+
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.1.15",
+        .buildVersion = "270135",
+
+        // CoReplaceOriginMessageByRevoke 等价函数中的原消息查询调用点：
+        //   0x3a8b94f mov rdx,[rbp-0x680]
+        //   0x3a8b956 mov rcx,[rdx+0x1c8]   ; svrId
+        //   0x3a8b95d add rdx,0x1e8         ; session std::string*
+        //   0x3a8b964 lea rdi,[rbp-0x960]   ; outWrap
+        //   0x3a8b96b call 0x3660ec0        ; lookup
+        // 查询前复制 0x280 字节模板，查询后检查 [rbp-0x6e8]，
+        // 因此 outWrap 的有效标志偏移仍为 0x278。
+        .hookMode = YMRevokeHookModeX86Callsite,
+        .hookPointerVA = 0x3A8B96B,
+
+        // 入口保存 rsi=session、rdx=content，构造 0x278 字节、
+        // type=10000 的 MessageWrap，生成本地系统消息。
+        .rawMessageTemplateVA = 0,
+        .messageWrapFromRawVA = 0,
+        .messageWrapDestructVA = 0,
+        .insertPaySysMsgToSessionVA = 0x4B0B880,
+
+        .YMMultiOpenTryPreventMultiInstanceVA = 0,
+        .YMGetMainWeixinProcessCountVA = 0,
+
+        .groupExitDBApplyVA = 0,
+        .groupExitFMessagePreVA = 0,
+        .groupExitUpdateSessionCacheVA = 0,
+        .groupExitMemberDataListVA = 0,
+        .groupExitChatroomInfoOperatorVA = 0,
+
+        .revokeOriginCallsiteAfterQueryVA = 0,
+        .revokeOriginCallsiteContinueVA = 0,
+        .revokeOriginCallsiteZeroBranchVA = 0,
+        .revokeDeleteMessagesVA = 0,
+
+        .openURLWebViewKindVA = 0,
+        .showMainWindowVA = 0x2361A00,
+        .windowVisibility = {
+            .stackSize = 0x308,
+            .orderOutOffset = 0x1454,
+            .disableAnimationOffset = 0x15F7,
+            .fingerprint = &YMWindowFingerprint270135,
+        },
+        .emojiMsgHandlerVA = 0,
+
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x278,
+
+            .originTypeOffset = 0x108,
+            .originCreateTimeMsOffset = 0x100,
+            .originCreateTimeSecOffset = 0x114,
+            .originContentOffset = 0x130,
+        },
+
+        .layout = {
+            .messageWrapSize = 632,
+        },
+    },
+    {
+        .displayName = "Mac WeChat 4.2.0 x86_64 / 270348",
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.2.0",
+        .buildVersion = "270348",
+
+        // CoReplaceOriginMessageByRevoke(0x3bb66a0) 的唯一原消息查询调用：
+        //   0x3bb70cf mov rdx,[rbp-0x680]
+        //   0x3bb70d6 mov rcx,[rdx+0x1c8]
+        //   0x3bb70dd add rdx,0x1e8
+        //   0x3bb70e4 lea rdi,[rbp-0x960]
+        //   0x3bb70eb call 0x378d470
+        // 拷贝 0x280 字节模板，查询后比较 [rbp-0x6e8]，标志偏移仍为 0x278。
+        .hookMode = YMRevokeHookModeX86Callsite,
+        .hookPointerVA = 0x3BB70EB,
+
+        // rsi=session、rdx=content；构造 0x278 字节 MessageWrap，
+        // 设置 type=10000，使用 0x9583100 的完整 sysmsg/CDATA XML 模板。
+        .rawMessageTemplateVA = 0,
+        .messageWrapFromRawVA = 0,
+        .messageWrapDestructVA = 0,
+        .insertPaySysMsgToSessionVA = 0x4C59F90,
+
+        .YMMultiOpenTryPreventMultiInstanceVA = 0,
+        .YMGetMainWeixinProcessCountVA = 0,
+        .groupExitDBApplyVA = 0,
+        .groupExitFMessagePreVA = 0,
+        .groupExitUpdateSessionCacheVA = 0,
+        .groupExitMemberDataListVA = 0,
+        .groupExitChatroomInfoOperatorVA = 0,
+        .revokeOriginCallsiteAfterQueryVA = 0,
+        .revokeOriginCallsiteContinueVA = 0,
+        .revokeOriginCallsiteZeroBranchVA = 0,
+        .revokeDeleteMessagesVA = 0,
+        .openURLWebViewKindVA = 0,
+
+        // 原生批量恢复逻辑仍先执行两轮 orderOut: 再关闭动画；
+        // 两个参数仍为 QWidget* 和 chatWindowsOnly，20 字节序言无 RIP-relative 指令。
+        .showMainWindowVA = 0x140A280,
+        .windowVisibility = {
+            .stackSize = 0x318,
+            .orderOutOffset = 0xFE4,
+            .disableAnimationOffset = 0x1173,
+            .fingerprint = &YMWindowFingerprint270135,
+        },
+        .emojiMsgHandlerVA = 0,
+
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x278,
+            .originTypeOffset = 0x108,
+            .originCreateTimeMsOffset = 0x100,
+            .originCreateTimeSecOffset = 0x114,
+            .originContentOffset = 0x130,
+        },
+        .layout = {
+            .messageWrapSize = 632,
+        },
+    },
+    {
+        .displayName = "Mac WeChat 4.2.0 x86_64 / 270353",
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.2.0",
+        .buildVersion = "270353",
+
+        // CoReplaceOriginMessageByRevoke(0x3bb9720) 的唯一原消息查询调用：
+        //   0x3bba14f mov rdx,[rbp-0x680]
+        //   0x3bba156 mov rcx,[rdx+0x1c8]
+        //   0x3bba15d add rdx,0x1e8
+        //   0x3bba164 lea rdi,[rbp-0x960]
+        //   0x3bba16b call 0x37904f0
+        // 查询模板 0x280 字节；[rbp-0x6e8] 对应 outWrap+0x278。
+        .hookMode = YMRevokeHookModeX86Callsite,
+        .hookPointerVA = 0x3BBA16B,
+
+        // rsi=session、rdx=content；构造 0x278 字节 MessageWrap，
+        // 设置 type=10000，使用 0x9587050 的完整 sysmsg/CDATA XML 模板。
+        .rawMessageTemplateVA = 0,
+        .messageWrapFromRawVA = 0,
+        .messageWrapDestructVA = 0,
+        .insertPaySysMsgToSessionVA = 0x4C5D2C0,
+
+        .YMMultiOpenTryPreventMultiInstanceVA = 0,
+        .YMGetMainWeixinProcessCountVA = 0,
+        .groupExitDBApplyVA = 0,
+        .groupExitFMessagePreVA = 0,
+        .groupExitUpdateSessionCacheVA = 0,
+        .groupExitMemberDataListVA = 0,
+        .groupExitChatroomInfoOperatorVA = 0,
+        .revokeOriginCallsiteAfterQueryVA = 0,
+        .revokeOriginCallsiteContinueVA = 0,
+        .revokeOriginCallsiteZeroBranchVA = 0,
+        .revokeDeleteMessagesVA = 0,
+        .openURLWebViewKindVA = 0,
+
+        // 两个参数及三处指纹均与 270348 相同，仅函数入口发生漂移。
+        .showMainWindowVA = 0x140C840,
+        .windowVisibility = {
+            .stackSize = 0x318,
+            .orderOutOffset = 0xFE4,
+            .disableAnimationOffset = 0x1173,
+            .fingerprint = &YMWindowFingerprint270135,
+        },
+        .emojiMsgHandlerVA = 0,
+
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x278,
+            .originTypeOffset = 0x108,
+            .originCreateTimeMsOffset = 0x100,
+            .originCreateTimeSecOffset = 0x114,
+            .originContentOffset = 0x130,
+        },
+        .layout = {
+            .messageWrapSize = 632,
+        },
+    },
+    {
+        .displayName = "Mac WeChat 4.2.1 x86_64 / 270604",
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.2.1",
+        .buildVersion = "270604",
+        // 撤回处理函数 0x311c090 查询原消息，lookup 为 0x2d8b970。
+        .hookPointerVA = 0x311C7FA,
+        .insertPaySysMsgToSessionVA = 0x4088A20,
+        .showMainWindowVA = 0x1287260,
+        .windowVisibility = {
+            .stackSize = 0x308,
+            .orderOutOffset = 0xCB5,
+            .disableAnimationOffset = 0xE38,
+            .fingerprint = &YMWindowFingerprint270604,
+        },
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x260,
+            .originTypeOffset = 0xF0,
+            .originCreateTimeMsOffset = 0xE8,
+            .originCreateTimeSecOffset = 0xFC,
+            .originContentOffset = 0x118,
+        },
+        .layout = { .messageWrapSize = 0x260 },
+        .hookMode = YMRevokeHookModeX86Callsite,
     },
 };
 
@@ -2774,6 +3130,143 @@ static BOOL YMGroupExitWriteCodeBytes(uintptr_t address,
     return YES;
 }
 
+#pragma mark - All Windows 恢复窗口动画
+
+#if defined(__x86_64__)
+typedef void (*YMShowMainWindowFunc)(void *mainWidget, bool chatWindowsOnly);
+static YMShowMainWindowFunc YMShowMainWindowOriginal = nullptr;
+
+// ShowMainWindow 会在禁用显示动画之前调两轮 orderOut:，导致隐藏动画与恢复
+// 显示重叠。用作用域包住原函数，保证第一次 orderOut: 前已关闭动画，
+// 并在退出时恢复原值；不替换微信自己的窗口筛选、最小化和焦点处理。
+class YMWindowAnimationScope {
+    NSArray<NSWindow *> *__strong windows;
+    std::vector<NSWindowAnimationBehavior> savedBehaviors;
+public:
+    YMWindowAnimationScope() : windows([NSApp.windows copy]) {
+        savedBehaviors.reserve(windows.count);
+        for (NSWindow *window in windows) {
+            savedBehaviors.push_back(window.animationBehavior);
+        }
+        for (NSWindow *window in windows) {
+            window.animationBehavior = NSWindowAnimationBehaviorNone;
+        }
+    }
+
+    ~YMWindowAnimationScope() {
+        NSUInteger index = 0;
+        for (NSWindow *window in windows) {
+            window.animationBehavior = savedBehaviors[index++];
+        }
+    }
+
+    NSUInteger count() const { return windows.count; }
+    YMWindowAnimationScope(const YMWindowAnimationScope &) = delete;
+    YMWindowAnimationScope &operator=(const YMWindowAnimationScope &) = delete;
+};
+
+static void YMShowMainWindowWithoutFlicker(void *mainWidget, bool chatWindowsOnly) {
+    // 原生函数第二参数为“只操作聊天窗口”；修复只应用于 All Windows。
+    if (chatWindowsOnly || !mainWidget || !NSApp || ![NSThread isMainThread]) {
+        YMShowMainWindowOriginal(mainWidget, chatWindowsOnly);
+        return;
+    }
+
+    @autoreleasepool {
+        YMWindowAnimationScope scope;
+        YMLog(@"[WindowVisibility] restore all windows without hide animation, windows=%lu",
+              (unsigned long)scope.count());
+        YMShowMainWindowOriginal(mainWidget, chatWindowsOnly);
+    }
+}
+
+static void YMInstallWindowVisibilityFixWithSlide(uintptr_t slide) {
+    if (YMShowMainWindowOriginal) {
+        return;
+    }
+    const YMWeChatAdaptProfile *profile = YMGetActiveProfile();
+    if (!profile || profile->showMainWindowVA == 0 ||
+        profile->windowVisibility.stackSize == 0 ||
+        profile->windowVisibility.orderOutOffset == 0 ||
+        profile->windowVisibility.disableAnimationOffset == 0 ||
+        !profile->windowVisibility.fingerprint) {
+        return;
+    }
+    uintptr_t entry = slide + profile->showMainWindowVA;
+
+    // 已适配版本的 x86_64 前 20 字节全是位置无关的完整指令：
+    // push rbp; mov rbp,rsp; push r15/r14/r13/r12/rbx; sub rsp,profile.stackSize。
+    // 跳板复制整个 prologue，避免截断 sub rsp 或重定位 RIP-relative 指令。
+    uint8_t expectedPrologue[] = {
+        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xEC,
+        0x00, 0x00, 0x00, 0x00,
+    };
+    memcpy(expectedPrologue + 16, &profile->windowVisibility.stackSize, sizeof(uint32_t));
+    const YMWindowVisibilityFingerprint *expected = profile->windowVisibility.fingerprint;
+    uint8_t prologue[sizeof(expectedPrologue)] = {0};
+    uint8_t orderOut[sizeof(expected->orderOut)] = {0};
+    uint8_t disableAnimation[sizeof(expected->disableAnimation)] = {0};
+    BOOL fingerprintOK =
+        YMSafeReadMemory(entry, prologue, sizeof(prologue)) &&
+        YMSafeReadMemory(entry + profile->windowVisibility.orderOutOffset, orderOut, sizeof(orderOut)) &&
+        YMSafeReadMemory(entry + profile->windowVisibility.disableAnimationOffset,
+                         disableAnimation, sizeof(disableAnimation)) &&
+        memcmp(prologue, expectedPrologue, sizeof(prologue)) == 0 &&
+        memcmp(orderOut, expected->orderOut, sizeof(orderOut)) == 0 &&
+        memcmp(disableAnimation, expected->disableAnimation, sizeof(disableAnimation)) == 0;
+    if (!fingerprintOK) {
+        YMLog(@"[WindowVisibility] skip: ShowMainWindow fingerprint mismatch, profile=%s",
+              profile->displayName);
+        return;
+    }
+
+    vm_address_t trampoline = 0;
+    const vm_size_t trampolineSize = sizeof(prologue) + 16;
+    if (vm_allocate(mach_task_self(), &trampoline, trampolineSize, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+        YMLog(@"[WindowVisibility] install failed: cannot allocate trampoline");
+        return;
+    }
+    memcpy((void *)trampoline, prologue, sizeof(prologue));
+    YMEmitAbsoluteJump(entry + sizeof(prologue), (uint8_t *)trampoline + sizeof(prologue));
+    if (vm_protect(mach_task_self(), trampoline, trampolineSize, false,
+                   VM_PROT_READ | VM_PROT_EXECUTE) != KERN_SUCCESS) {
+        vm_deallocate(mach_task_self(), trampoline, trampolineSize);
+        YMLog(@"[WindowVisibility] install failed: cannot make trampoline executable");
+        return;
+    }
+    sys_icache_invalidate((void *)trampoline, trampolineSize);
+
+    uint8_t patch[sizeof(prologue)];
+    memset(patch, 0x90, sizeof(patch));
+    YMEmitAbsoluteJump((uintptr_t)&YMShowMainWindowWithoutFlicker, patch);
+    if (!YMProtectCodePage(entry, sizeof(patch), VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY,
+                            "window visibility", "install RW|COPY")) {
+        vm_deallocate(mach_task_self(), trampoline, trampolineSize);
+        return;
+    }
+
+    // dyld 加载目标 image 时安装，在主窗口可被操作之前就完成跳板和入口的写入。
+    YMShowMainWindowOriginal = (YMShowMainWindowFunc)trampoline;
+    memcpy((void *)entry, patch, sizeof(patch));
+    sys_icache_invalidate((void *)entry, sizeof(patch));
+    if (!YMProtectCodePage(entry, sizeof(patch), VM_PROT_READ | VM_PROT_EXECUTE,
+                            "window visibility", "install RX")) {
+        // 保持跳板有效，恢复原入口后再尝试还原执行权限。
+        memcpy((void *)entry, prologue, sizeof(prologue));
+        sys_icache_invalidate((void *)entry, sizeof(prologue));
+        YMProtectCodePage(entry, sizeof(prologue), VM_PROT_READ | VM_PROT_EXECUTE,
+                           "window visibility", "rollback RX");
+        YMLog(@"[WindowVisibility] install failed: entry rolled back");
+        return;
+    }
+    YMLog(@"[WindowVisibility] installed profile=%s entry=0x%lx trampoline=0x%lx",
+          profile->displayName, (unsigned long)entry, (unsigned long)trampoline);
+}
+#else
+static void YMInstallWindowVisibilityFixWithSlide(uintptr_t slide) {}
+#endif
+
 static BOOL YMGroupExitRestoreOriginalDBApply(void) {
     if (!YMGroupExitDBApplyRuntimeAddress || !YMGroupExitHasSavedOriginalDBApplyBytes) {
         return NO;
@@ -4420,9 +4913,13 @@ static BOOL YMPatchRevokeX86Callsite(uintptr_t slide,
 
     if (!YMGroupExitWriteCodeBytes(callAddr + 1, (const uint8_t *)&rel32, sizeof(rel32),
                                    "x86 revoke callsite", "patch call rel32")) {
+        YMLog(@"[X86Callsite] install failed: cannot patch call rel32 at 0x%lx",
+              (unsigned long)(callAddr + 1));
         YMRevokeX86RealLookupAddr = 0;
         return NO;
     }
+    YMLog(@"[X86Callsite] install success: patched call at 0x%lx",
+          (unsigned long)callAddr);
     return YES;
 }
 
@@ -5867,6 +6364,8 @@ static void YMDyldImageAdded(const struct mach_header *mh, intptr_t vmaddr_slide
      所以只要 wechat.dylib 被 dyld 加载，就马上 patch sub_1C0A64 / sub_4396B00。
      */
     YMPatchMultiOpenWithWeChatDylibSlide(vmaddr_slide, @"dyld add image callback");
+
+    YMInstallWindowVisibilityFixWithSlide((uintptr_t)vmaddr_slide);
 
     if (YMIsOpenURLWithSystemBrowserEnabled()) {
         YMPatchOpenURLWithSystemBrowserWithSlide(vmaddr_slide, @"dyld add image callback");

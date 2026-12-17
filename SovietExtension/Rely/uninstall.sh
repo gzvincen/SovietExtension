@@ -92,13 +92,20 @@ done
 APP_PATH="${APP_PATH%/}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${HOME}/Library/Application Support/SovietExtension"
+BACKUP_DIR="${STATE_DIR}/backups"
 
 MACOS_PATH="${APP_PATH}/Contents/MacOS"
 INFO_PLIST="${APP_PATH}/Contents/Info.plist"
 APP_EXECUTABLE_PATH="${MACOS_PATH}/${APP_NAME}"
 
 FRAMEWORK_DST_PATH="${MACOS_PATH}/${FRAMEWORK_NAME}.framework"
-STATE_FILE="${MACOS_PATH}/.${FRAMEWORK_NAME}.install_state"
+STATE_FILE="${STATE_DIR}/${APP_NAME}.${FRAMEWORK_NAME}.install_state"
+LEGACY_STATE_FILE="${MACOS_PATH}/.${FRAMEWORK_NAME}.install_state"
+
+if [ ! -f "${STATE_FILE}" ] && [ -f "${LEGACY_STATE_FILE}" ]; then
+    STATE_FILE="${LEGACY_STATE_FILE}"
+fi
 
 read_plist() {
     local key="$1"
@@ -140,7 +147,7 @@ prepare_version_and_backup() {
         info "Backup path from install state / 从安装状态读取备份路径:"
         echo "    ${BACKUP_PATH}"
     else
-        BACKUP_PATH="${APP_EXECUTABLE_PATH}.backup.${APP_SHORT_VERSION}.${APP_BUILD_VERSION}"
+        BACKUP_PATH="${BACKUP_DIR}/${APP_NAME}.backup.${APP_SHORT_VERSION}.${APP_BUILD_VERSION}"
         info "Backup path by current version / 按当前版本推导备份路径:"
         echo "    ${BACKUP_PATH}"
     fi
@@ -151,7 +158,7 @@ prepare_version_and_backup() {
     fi
 
     local candidate=""
-    candidate="$(ls -t "${APP_EXECUTABLE_PATH}.backup."* 2>/dev/null | head -n 1 || true)"
+    candidate="$(ls -t "${BACKUP_DIR}/${APP_NAME}.backup."* "${APP_EXECUTABLE_PATH}.backup."* 2>/dev/null | head -n 1 || true)"
 
     if [ -n "${candidate}" ]; then
         warn "Exact backup not found, but another backup exists / 未找到精确备份，但找到了其他备份:"
@@ -242,8 +249,8 @@ remove_framework() {
         ok "Framework does not exist, skip / 插件 framework 不存在，跳过"
     fi
 
-    if [ -f "${STATE_FILE}" ]; then
-        run_cmd rm -f "${STATE_FILE}"
+    if [ -f "${STATE_FILE}" ] || [ -f "${LEGACY_STATE_FILE}" ]; then
+        run_cmd rm -f "${STATE_FILE}" "${LEGACY_STATE_FILE}"
         ok "Install state removed / 安装状态已删除"
     fi
 }
@@ -274,6 +281,7 @@ remove_backup_if_needed() {
     fi
 
     info "Remove backup files / 删除备份文件..."
+    run_cmd rm -f "${BACKUP_DIR}/${APP_NAME}.backup."*
     run_cmd rm -f "${APP_EXECUTABLE_PATH}.backup."*
     ok "Backup removed / 备份已删除"
 }

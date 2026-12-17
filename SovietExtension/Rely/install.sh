@@ -24,10 +24,12 @@ APP_BUILD_VERSION=""
 MATCHED_DISPLAY_VERSION=""
 MATCHED_LINE=""
 BACKUP_PATH=""
+LEGACY_BACKUP_PATH=""
 HOST_ARCH=""
 INSERT_DYLIB_PATH=""
 INSERT_DYLIB_RUNNER=""
 INSERT_DYLIB_RUN_MODE=""
+MAIN_ENTITLEMENTS_PATH=""
 
 # ------------------------------
 # log helpers
@@ -110,6 +112,8 @@ done
 
 APP_PATH="${APP_PATH%/}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STATE_DIR="${HOME}/Library/Application Support/SovietExtension"
+BACKUP_DIR="${STATE_DIR}/backups"
 
 MACOS_PATH="${APP_PATH}/Contents/MacOS"
 INFO_PLIST="${APP_PATH}/Contents/Info.plist"
@@ -121,8 +125,9 @@ FRAMEWORK_DST_PATH="${MACOS_PATH}/${FRAMEWORK_NAME}.framework"
 FRAMEWORK_DST_BINARY_PATH="${FRAMEWORK_DST_PATH}/${FRAMEWORK_NAME}"
 
 SUPPORTED_FILE="${SCRIPT_DIR}/supported_versions.txt"
+ENTITLEMENTS_TEMPLATE="${SCRIPT_DIR}/wechat-main.entitlements.plist"
 LOAD_DYLIB_PATH="@executable_path/${FRAMEWORK_NAME}.framework/${FRAMEWORK_NAME}"
-STATE_FILE="${MACOS_PATH}/.${FRAMEWORK_NAME}.install_state"
+STATE_FILE="${STATE_DIR}/${APP_NAME}.${FRAMEWORK_NAME}.install_state"
 LOG_PATH="/tmp/YMWeChatAntiRevokePatch.log"
 
 # ------------------------------
@@ -175,6 +180,7 @@ check_required_commands() {
     command_required pkill
     command_required pgrep
     command_required osascript
+    command_required mkdir
 
     if ! command -v lipo >/dev/null 2>&1; then
         warn "lipo not found. Architecture diagnosis will use file only / 未找到 lipo，将使用 file 做架构诊断"
@@ -451,7 +457,8 @@ check_supported_version() {
         echo "    Matched Rule:              ${MATCHED_LINE}"
         echo ""
 
-        BACKUP_PATH="${APP_EXECUTABLE_PATH}.backup.${MATCHED_DISPLAY_VERSION}.${APP_BUILD_VERSION}"
+        BACKUP_PATH="${BACKUP_DIR}/${APP_NAME}.backup.${MATCHED_DISPLAY_VERSION}.${APP_BUILD_VERSION}"
+        LEGACY_BACKUP_PATH="${APP_EXECUTABLE_PATH}.backup.${MATCHED_DISPLAY_VERSION}.${APP_BUILD_VERSION}"
         return 0
     fi
 
@@ -463,7 +470,8 @@ check_supported_version() {
     echo "    4.1.9.58|${APP_SHORT_VERSION}|${APP_BUILD_VERSION}|Tested"
     echo ""
 
-    BACKUP_PATH="${APP_EXECUTABLE_PATH}.backup.${APP_SHORT_VERSION}.${APP_BUILD_VERSION}"
+    BACKUP_PATH="${BACKUP_DIR}/${APP_NAME}.backup.${APP_SHORT_VERSION}.${APP_BUILD_VERSION}"
+    LEGACY_BACKUP_PATH="${APP_EXECUTABLE_PATH}.backup.${APP_SHORT_VERSION}.${APP_BUILD_VERSION}"
 
     if [ "${FORCE}" -eq 1 ]; then
         warn "Force mode enabled, continue anyway / 已使用 --force，继续安装"
@@ -541,9 +549,31 @@ is_executable_injected() {
 backup_executable() {
     info "Backup original executable / 备份微信主可执行文件..."
 
+    run_cmd mkdir -p "${BACKUP_DIR}"
+
+    # Old releases kept the clean executable inside WeChat.app.  A Mach-O in
+    # Contents/MacOS is treated as nested code by codesign, so keeping the
+    # backup there makes strict bundle verification fail.  Migrate it before
+    # signing the app.
+    if [ ! -f "${BACKUP_PATH}" ] && [ -n "${LEGACY_BACKUP_PATH}" ] && [ -f "${LEGACY_BACKUP_PATH}" ]; then
+        if is_executable_injected "${LEGACY_BACKUP_PATH}"; then
+            die "Legacy backup is already injected / 旧备份不干净，已包含插件注入项: ${LEGACY_BACKUP_PATH}"
+        fi
+
+        run_cmd cp -p "${LEGACY_BACKUP_PATH}" "${BACKUP_PATH}"
+        run_cmd rm -f "${LEGACY_BACKUP_PATH}"
+        ok "Legacy backup migrated outside app bundle / 已将旧备份迁移到 App 包外: ${BACKUP_PATH}"
+    fi
+
     if [ -f "${BACKUP_PATH}" ]; then
         if is_executable_injected "${BACKUP_PATH}"; then
             die "Backup exists but already injected / 备份文件已存在，但看起来已经被注入过。请删除错误备份或重新安装微信: ${BACKUP_PATH}"
+        fi
+
+        # Remove a duplicate legacy backup so it cannot invalidate the app
+        # bundle signature.
+        if [ -n "${LEGACY_BACKUP_PATH}" ] && [ -f "${LEGACY_BACKUP_PATH}" ]; then
+            run_cmd rm -f "${LEGACY_BACKUP_PATH}"
         fi
 
         ok "Backup already exists / 备份已存在: ${BACKUP_PATH}"
@@ -658,13 +688,46 @@ sign_app() {
     fi
 
     info "Code sign main WeChat.app / 签名主 WeChat.app..."
-    run_cmd codesign --force --deep --sign - --timestamp=none "${APP_PATH}"
+
+    # Keep the original WeChat sandbox entitlements while replacing its
+    # signature.  On macOS 26 the App Data prompt is issued by WeChatAppEx;
+    # without the parent app's sandbox profile, consent is stored only for
+    # that child PID and is requested again on every launch.
+    MAIN_ENTITLEMENTS_PATH="${TMPDIR:-/tmp}/SovietExtension-main-entitlements.$$.plist"
+    if codesign -d --entitlements :- "${BACKUP_PATH}" >"${MAIN_ENTITLEMENTS_PATH}" 2>/dev/null && \
+       plutil -lint "${MAIN_ENTITLEMENTS_PATH}" >/dev/null 2>&1 && \
+       [ -s "${MAIN_ENTITLEMENTS_PATH}" ]; then
+        :
+    elif [ -f "${ENTITLEMENTS_TEMPLATE}" ] && \
+         plutil -lint "${ENTITLEMENTS_TEMPLATE}" >/dev/null 2>&1; then
+        cp -f "${ENTITLEMENTS_TEMPLATE}" "${MAIN_ENTITLEMENTS_PATH}"
+    else
+        rm -f "${MAIN_ENTITLEMENTS_PATH}"
+        MAIN_ENTITLEMENTS_PATH=""
+    fi
+
+    if [ -n "${MAIN_ENTITLEMENTS_PATH}" ] && [ -s "${MAIN_ENTITLEMENTS_PATH}" ]; then
+        run_cmd codesign --force --sign - --entitlements "${MAIN_ENTITLEMENTS_PATH}" --timestamp=none "${APP_PATH}"
+        rm -f "${MAIN_ENTITLEMENTS_PATH}"
+        MAIN_ENTITLEMENTS_PATH=""
+        ok "Original sandbox entitlements preserved / 已保留微信原始沙盒权限"
+    else
+        rm -f "${MAIN_ENTITLEMENTS_PATH}"
+        MAIN_ENTITLEMENTS_PATH=""
+        warn "Original entitlements unavailable; use deep ad-hoc signing / 未找到原始权限，退回深度 ad-hoc 签名"
+        run_cmd codesign --force --deep --sign - --timestamp=none "${APP_PATH}"
+    fi
 
     ok "Code sign finished / 签名完成"
 }
 
 write_state_file() {
     info "Write install state / 写入安装状态..."
+
+    run_cmd mkdir -p "${STATE_DIR}"
+    # Older releases kept this file inside Contents/MacOS, which makes
+    # codesign --deep treat it as a nested code object.
+    run_cmd rm -f "${MACOS_PATH}/.${FRAMEWORK_NAME}.install_state"
 
     {
         echo "framework=${FRAMEWORK_NAME}"
@@ -727,6 +790,10 @@ print_done() {
     echo "Uninstall / 卸载："
     echo "  ${SCRIPT_DIR}/uninstall.sh"
     echo ""
+    echo "macOS privacy note / macOS 隐私权限说明："
+    echo "  安装器会保留微信原始沙盒权限，避免 macOS 26 为每个 WeChatAppEx 子进程重复询问。"
+    echo "  若首次安装出现提示，选择 Allow 只授予注入版微信 App Data 权限，不是完全磁盘访问权限。"
+    echo ""
 }
 
 # ------------------------------
@@ -755,7 +822,7 @@ backup_executable
 restore_clean_executable
 copy_framework
 insert_framework
-sign_app
 write_state_file
+sign_app
 verify_install
 print_done
