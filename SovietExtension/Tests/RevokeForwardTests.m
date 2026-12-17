@@ -122,6 +122,64 @@ int main(void) {
         drain();
         NSCAssert([received.lastObject containsString:@"报告.pdf"] &&
                   ![received.lastObject containsString:@"private"], @"file summary");
+        YMRevokeForward *quote = event(@"123@chatroom", 14);
+        quote.type = 49;
+        quote.sender = @"wxid_friend";
+        quote.content = @"wxid_friend:\n<msg><appmsg><type>57</type>"
+            "<title><![CDATA[我明天再看\n谢谢]]></title>"
+            "<refermsg><type>1</type><displayname>小王</displayname>"
+            "<content><![CDATA[周五下午 & 周末]]></content><svrid>private</svrid>"
+            "</refermsg></appmsg></msg>";
+        [quote enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[groupTitle(@"123@chatroom", @"工作群", 1)]);
+        drain();
+        NSCAssert([received.lastObject containsString:@"群聊：工作群 123@chatroom"] &&
+                  [received.lastObject containsString:@"撤回人：小李"] &&
+                  [received.lastObject containsString:@"[引用回复]\n我明天再看\n谢谢"] &&
+                  [received.lastObject containsString:@"引用（小王）：周五下午 & 周末"] &&
+                  ![received.lastObject containsString:@"private"], @"text reply in group");
+        YMRevokeForward *quotedPhoto = event(@"wxid_friend", 15);
+        quotedPhoto.type = 49;
+        quotedPhoto.content = @"<msg><appmsg><type>57</type><title>这是哪儿？</title>"
+            "<refermsg><type>3</type><content><![CDATA[<img aeskey='private'/>]]></content>"
+            "</refermsg></appmsg></msg>";
+        [quotedPhoto enqueueForCurrentAccount];
+        drain();
+        NSCAssert([received.lastObject hasSuffix:@"这是哪儿？\n引用：[图片]"] &&
+                  ![received.lastObject containsString:@"private"], @"quoted photo hides raw data");
+        for (NSArray *example in @[
+            @[@"6", @"[文件]", @"报告.pdf"],
+            @[@"5", @"[链接]", @"项目主页"],
+            @[@"33", @"[小程序]", @"预约"],
+        ]) {
+            YMRevokeForward *item = event(@"wxid_friend", 100 + [example[0] intValue]);
+            item.type = 49;
+            item.content = [NSString stringWithFormat:
+                @"<msg><appmsg><type>%@</type><title>%@</title><url>https://example.org/share</url>"
+                "<appattach><aeskey>private</aeskey></appattach></appmsg></msg>", example[0], example[2]];
+            [item enqueueForCurrentAccount];
+            drain();
+            NSCAssert([received.lastObject containsString:example[1]] &&
+                      [received.lastObject containsString:example[2]] &&
+                      ![received.lastObject containsString:@"private"], @"card type and readable title");
+            NSCAssert([received.lastObject containsString:@"https://example.org/share"] ==
+                      [example[0] isEqual:@"5"], @"only link cards need the web URL");
+        }
+        YMRevokeForward *invalidCard = event(@"wxid_friend", 16);
+        invalidCard.type = 49;
+        invalidCard.content = @"<appmsg><type>5</type><title>公开标题</title>"
+            "<des><aeskey>private</aeskey></des><url>https://user:private@example.org/</url></appmsg>";
+        [invalidCard enqueueForCurrentAccount];
+        drain();
+        NSCAssert([received.lastObject hasSuffix:@"[链接]\n公开标题"], @"ignore nested metadata and credentials");
+        YMRevokeForward *untrustedCard = event(@"wxid_friend", 17);
+        untrustedCard.type = 49;
+        untrustedCard.content = @"<!DOCTYPE msg [<!ENTITY label 'private'>]>"
+            "<msg><appmsg><type>5</type><title>&label;</title></appmsg></msg>";
+        [untrustedCard enqueueForCurrentAccount];
+        drain();
+        NSCAssert([received.lastObject hasSuffix:@"内容：[文件或链接]"], @"never expand XML entities");
         [received removeAllObjects];
         YMRevokeForward *longText = event(@"wxid_friend", 8);
         longText.content = [@"中👨‍👩‍👦" stringByPaddingToLength:7200 withString:@"中👨‍👩‍👦" startingAtIndex:0];

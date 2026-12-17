@@ -45,22 +45,68 @@ static NSString *YMActor(NSString *prompt) {
     return nil;
 }
 
-static NSString *YMMessageSummary(NSString *content, uint32_t type) {
-    if (type == 1) return content.length ? content : @"（空文本）";
+static NSString *YMMessageLabel(uint32_t type) {
     NSDictionary *names = @{@3:@"图片", @34:@"语音", @42:@"名片", @43:@"视频", @47:@"表情",
                             @48:@"位置", @49:@"文件或链接", @62:@"小视频"};
     NSString *kind = names[@(type)] ?: [NSString stringWithFormat:@"消息类型 %u", type];
-    NSString *label = [NSString stringWithFormat:@"[%@]", kind];
+    return [NSString stringWithFormat:@"[%@]", kind];
+}
+
+// 只读取直接子节点的纯文本或 CDATA。嵌套结构可能含下载参数，不拼接其子孙节点。
+static NSString *YMCardField(NSXMLElement *parent, NSString *name) {
+    NSXMLElement *element = [parent elementsForName:name].firstObject;
+    for (NSXMLNode *child in element.children) {
+        if (child.kind != NSXMLTextKind) return @"";
+    }
+    return element.stringValue ?: @"";
+}
+
+static NSString *YMCardSummary(NSXMLElement *app) {
+    NSInteger subtype = YMCardField(app, @"type").integerValue;
+    NSDictionary *labels = @{@5:@"[链接]", @6:@"[文件]", @33:@"[小程序]", @36:@"[小程序]", @57:@"[引用回复]"};
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:labels[@(subtype)] ?: YMMessageLabel(49)];
+    NSString *title = YMCardField(app, @"title");
+    if (title.length) [lines addObject:title];
+    if (subtype == 57) {
+        NSXMLElement *reference = [app elementsForName:@"refermsg"].firstObject;
+        uint32_t type = YMCardField(reference, @"type").intValue;
+        NSString *name = YMOneLine(YMCardField(reference, @"displayname"));
+        // 引用图片等资源的 content 通常是完整 XML，仅在明确为文字时展示原文。
+        NSString *quoted = type == 1 ? YMCardField(reference, @"content") : (type ? YMMessageLabel(type) : @"");
+        if (quoted.length) {
+            NSString *who = name.length ? [NSString stringWithFormat:@"（%@）", name] : @"";
+            [lines addObject:[NSString stringWithFormat:@"引用%@：%@", who, quoted]];
+        }
+    } else {
+        NSString *description = YMCardField(app, @"des");
+        if (description.length && ![lines containsObject:description]) [lines addObject:description];
+        if (subtype == 5 || subtype == 0) {
+            NSString *link = YMCardField(app, @"url");
+            NSURLComponents *url = [NSURLComponents componentsWithString:link];
+            if (url.host.length && !url.user && !url.password && ![lines containsObject:link] &&
+                [@[@"http", @"https"] containsObject:url.scheme.lowercaseString]) [lines addObject:link];
+        }
+    }
+    return [lines componentsJoinedByString:@"\n"];
+}
+
+static NSString *YMMessageSummary(NSString *content, uint32_t type) {
+    if (type == 1) return content.length ? content : @"（空文本）";
+    NSString *label = YMMessageLabel(type);
     if (content.length > 262144 || ![content containsString:@"<"] ||
         [content containsString:@"<!DOCTYPE"]) return label;
     NSXMLDocument *document = [[NSXMLDocument alloc] initWithXMLString:content
         options:NSXMLNodeLoadExternalEntitiesNever error:nil];
     if (!document) return label;
+    if (type == 49) {
+        NSXMLElement *root = document.rootElement;
+        NSXMLElement *app = [root.name isEqual:@"appmsg"] ? root : [root elementsForName:@"appmsg"].firstObject;
+        return app ? YMCardSummary(app) : label;
+    }
     // 只提取可读字段，避免把资源下载参数或整份 XML 带入本人会话。
     NSMutableArray *parts = [NSMutableArray arrayWithObject:label];
     NSArray *paths = @[];
     switch (type) {
-        case 49: paths = @[@"//appmsg/title", @"//appmsg/des", @"//appmsg/url"]; break;
         case 48: paths = @[@"//location/@poiname", @"//location/@label"]; break;
         case 42: paths = @[@"//msg/@nickname"]; break;
         case 43: case 62: paths = @[@"//videomsg/@playlength"]; break;
@@ -70,7 +116,6 @@ static NSString *YMMessageSummary(NSString *content, uint32_t type) {
         NSXMLNode *node = [document nodesForXPath:path error:nil].firstObject;
         NSString *value = [node.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
         if (!value.length || [parts containsObject:value]) continue;
-        if ([path hasSuffix:@"/url"] && ![value hasPrefix:@"https://"] && ![value hasPrefix:@"http://"]) continue;
         if (type == 34 || type == 43 || type == 62) {
             double seconds = value.doubleValue / (type == 34 ? 1000.0 : 1.0);
             if (seconds <= 0) continue;
