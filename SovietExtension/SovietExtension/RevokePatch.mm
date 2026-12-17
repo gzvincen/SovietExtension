@@ -9,6 +9,7 @@
 
 #import "RevokePatch.h"
 #import "RevokeForward.h"
+#import "RevokeMedia.h"
 #import "AntiUpdate.h"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
@@ -4923,6 +4924,9 @@ static void YMRevokeX86CaptureFromCoReplace(uintptr_t outWrap,
             event.sentAt = (originCreateTimeSec || originCreateTimeMs)
                 ? YMFormatTimestamp(originCreateTimeSec, originCreateTimeMs) : @"";
             event.interceptedAt = YMFormatTimestamp(0, 0);
+            if ((originType == 3 || originType == 47) && !strcmp(profile->buildVersion, "270604")) {
+                event.submitMedia = YMPrepareRevokeMedia270604(YMWeChatDylibSlide, outWrap, originType);
+            }
             [event enqueueForCurrentAccount];
         } @catch (NSException *exception) {
             YMLog(@"[RevokeForward] failed to prepare event: %@", exception.name);

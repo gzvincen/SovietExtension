@@ -7,6 +7,7 @@ static NSString *current = @"wxid_test_me";
 static NSMutableArray<NSString *> *received;
 static void (^pendingGroup)(NSArray *);
 static id center;
+static BOOL switchAfterText;
 
 @interface UNNotification (TestNotification)
 + (instancetype)notificationWithRequest:(UNNotificationRequest *)request date:(NSDate *)date;
@@ -33,6 +34,7 @@ NSString *YMVerifiedWeChatAccount(void) { return current; }
     NSCAssert([response.notification.request.content.userInfo[@"chatname"] isEqual:@"wxid_test_me"],
               @"recipient must be the original local account");
     [received addObject:((UNTextInputNotificationResponse *)response).userText];
+    if (switchAfterText) current = @"wxid_another";
     finish();
 }
 @end
@@ -242,6 +244,63 @@ int main(void) {
         current = @"wxid_test_me";
         drain();
         NSCAssert(received.count == 4, @"system messages and logout");
+        [received removeAllObjects];
+        __block NSUInteger mediaCount = 0;
+        YMRevokeForward *image = event(@"wxid_friend", 200);
+        image.type = 3;
+        image.content = @"<msg><img aeskey='private'/></msg>";
+        image.submitMedia = ^BOOL{
+            NSCAssert([NSThread isMainThread] && received.count == 1 &&
+                      [received.lastObject containsString:@"撤回人：小李"] &&
+                      [received.lastObject hasSuffix:@"[图片]"] &&
+                      ![received.lastObject containsString:@"private"], @"caption before image");
+            mediaCount++;
+            return YES;
+        };
+        [image enqueueForCurrentAccount];
+        [image enqueueForCurrentAccount];
+        drain();
+        NSCAssert(mediaCount == 1 && received.count == 1 && !image.submitMedia, @"exactly one photo");
+        YMRevokeForward *sticker = event(@"123@chatroom", 201);
+        sticker.type = 47;
+        sticker.content = @"wxid_sender:\n<msg><emoji md5='private'/></msg>";
+        sticker.submitMedia = ^BOOL{
+            NSCAssert([received.lastObject containsString:@"工作群 123@chatroom"] &&
+                      [received.lastObject hasSuffix:@"[表情]"], @"caption before sticker");
+            mediaCount++;
+            return YES;
+        };
+        [sticker enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[groupTitle(@"123@chatroom", @"工作群", 0)]);
+        drain();
+        pendingGroup(@[]);
+        drain();
+        NSCAssert(mediaCount == 2 && received.count == 2, @"exactly one group sticker");
+
+        YMRevokeMediaSubmission unexpected = ^BOOL{ mediaCount++; return YES; };
+        YMRevokeForward *selfMessage = event(current, 202);
+        selfMessage.type = 3;
+        selfMessage.submitMedia = unexpected;
+        [selfMessage enqueueForCurrentAccount];
+        YMRevokeForward *notMedia = event(@"wxid_friend", 203);
+        notMedia.submitMedia = unexpected;
+        [notMedia enqueueForCurrentAccount];
+        YMRevokeForward *copyFailed = event(@"wxid_friend", 204);
+        copyFailed.type = 3;
+        [copyFailed enqueueForCurrentAccount];
+        drain();
+        NSCAssert(mediaCount == 2 && received.count == 4 && [received.lastObject hasSuffix:@"[图片]"],
+                  @"self loop, type filter and caption fallback");
+        YMRevokeForward *switching = event(@"wxid_friend", 205);
+        switching.type = 47;
+        switching.submitMedia = unexpected;
+        switchAfterText = YES;
+        [switching enqueueForCurrentAccount];
+        drain();
+        switchAfterText = NO;
+        current = @"wxid_test_me";
+        NSCAssert(mediaCount == 2 && received.count == 5, @"account changed between caption and media");
         [YMRevokeForward setEnabled:NO];
         puts("RevokeForwardTests passed");
     }

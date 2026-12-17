@@ -33,4 +33,4 @@
 4.1.15|4.1.15|270135|Intel x86_64 anti-revoke and detailed notice hook installation verified
 4.2.0|4.2.0|270348|Intel x86_64 anti-revoke and detailed notice runtime tested; All Windows fix verified
 4.2.0|4.2.0|270353|Intel x86_64 anti-revoke and detailed notice runtime tested; All Windows restore verified
-4.2.1|4.2.1|270604|Intel x86_64 anti-revoke and All Windows hooks loaded; revoke-flow test pending
+4.2.1|4.2.1|270604|Intel x86_64 anti-revoke and direct text, photo and sticker forwarding tested, All Windows hook loaded

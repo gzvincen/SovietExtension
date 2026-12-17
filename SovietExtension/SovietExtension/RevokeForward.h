@@ -2,7 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-// 只保留本次撤回需要的值。微信返回的 MessageWrap 属于调用方，不能跨线程持有。
+// 不暴露收件人参数，媒体发送时必须重新验证当前账号。
+typedef BOOL (^YMRevokeMediaSubmission)(void);
+
+// 微信的 MessageWrap 属于调用方。跨线程只传递字符串和独立的原生转发对象。
 @interface YMRevokeForward : NSObject
 @property (nonatomic, copy) NSString *session;
 @property (nonatomic, copy) NSString *fromUser;
@@ -14,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *interceptedAt;
 @property (nonatomic) uint64_t serverID;
 @property (nonatomic) uint32_t type;
+@property (nonatomic, copy, nullable) YMRevokeMediaSubmission submitMedia;
 
 + (BOOL)available;
 + (BOOL)enabled;

@@ -251,6 +251,14 @@ static NSArray<NSString *> *YMForwardParts(NSString *header, NSString *body) {
         }
         NSLog(@"[RevokeForward] submitted group=%d title=%d replacement=%d parts=%lu",
               self.isGroup, title.length > 0, self.replacement.length > 0, (unsigned long)messages.count);
+        if (self.type == 3 || self.type == 47) {
+            // 两条消息共用上游去重逻辑。说明先排队，媒体由微信处理下载和发送。
+            YMRevokeMediaSubmission send = self.submitMedia;
+            self.submitMedia = nil;
+            if (![account isEqualToString:YMVerifiedWeChatAccount()] || !YMForwardEnabledFor(account)) return;
+            BOOL queued = send && send();
+            NSLog(@"[RevokeForward] media type=%u queued=%d", self.type, queued);
+        }
     } @catch (NSException *exception) {
         NSLog(@"[RevokeForward] reply failed: %@", exception.name);
     }
