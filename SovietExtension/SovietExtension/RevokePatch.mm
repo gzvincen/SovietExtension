@@ -10,8 +10,9 @@
 #import "RevokePatch.h"
 #import "RevokeForward.h"
 #import "RevokeMedia.h"
-#import "StickerSave.h"
-#import "WeChatImage.h"
+#if defined(__x86_64__)
+#import "StickerLoader.h"
+#endif
 #import "AntiUpdate.h"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
@@ -4819,39 +4820,17 @@ static_assert(offsetof(Title, text) == 24 && sizeof(Action) == 48);
 static constexpr Title literal;
 static constexpr auto title = &literal;
 
-// 对应微信表情渲染器按资源 ID 读取本地原图的返回值。只在用户点击保存后调用。
-struct CachedSticker {
-    std::shared_ptr<const std::string> bytes;
-    uint32_t type;
-};
-using ReadCache = std::shared_ptr<CachedSticker> (*)(void *, const std::string &, bool);
-static_assert(sizeof(CachedSticker) == 24 && sizeof(std::string) == 24);
-static ReadCache readCache;
+static Loader loader;
 
-static NSData *cachedData(NSString *identifier) {
-    if (!readCache || identifier.length != 32 ||
-        [identifier rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:
-            @"0123456789abcdefABCDEF"].invertedSet].location != NSNotFound) return nil;
-    try {
-        // 270604 的实现不读取第二个寄存器参数。false 表示普通表情，非搜索结果。
-        auto result = readCache(nullptr, std::string(identifier.UTF8String), false);
-        if (!result || !result->bytes || result->bytes->empty() || result->bytes->size() > YMStickerMaxBytes)
-            return nil;
-        return [NSData dataWithBytes:result->bytes->data() length:result->bytes->size()];
-    } catch (...) {
-        return nil;
-    }
-}
-
-static NSString *collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintptr_t expectedClass,
-                         uintptr_t idOffset, uintptr_t cdnOffset, uintptr_t alternateOffset) {
+static bool collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintptr_t expectedClass,
+                    uintptr_t cdnOffset, uintptr_t alternateOffset) {
     uintptr_t info, vtable;
-    if (!YMSafeReadPointer(field, &info) || !YMSafeReadPointer(info, &vtable) || vtable != expectedClass) return nil;
+    if (!YMSafeReadPointer(field, &info) || !YMSafeReadPointer(info, &vtable) || vtable != expectedClass) return false;
     for (uintptr_t offset : {cdnOffset, alternateOffset}) {
         NSString *source = YMForwardString(info + offset);
         if (source.length) [sources addObject:[source stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"]];
     }
-    return YMForwardString(info + idOffset);
+    return true;
 }
 
 static void populate(void *model, void *context, void *menu) {
@@ -4865,23 +4844,17 @@ static void populate(void *model, void *context, void *menu) {
             YMLog(@"[StickerSave] unexpected menu or item");
             return;
         }
-        // 只复制本条表情的资源 ID 和原图地址。用户选择菜单时消息可能已经滚出视图。
+        // 菜单只弱引用这条消息的表情信息，绝不保留聊天视图指针。
         NSMutableArray *urls = [NSMutableArray array];
-        NSString *messageID = collect(urls, item + 0x338, base + 0x811CB70, 0x1B0, 0x1E0, 0x250);
-        NSString *renderID = collect(urls, item + 0x4E0, base + 0x81178C8, 0x10, 0xA0, 0xB8);
-        NSString *identifier = renderID.length ? renderID : messageID;
+        collect(urls, item + 0x338, base + 0x811CB70, 0x1E0, 0x250);
+        std::weak_ptr<void> selected;
+        if (loader.root && collect(urls, item + 0x4E0, base + 0x81178C8, 0xA0, 0xB8))
+            selected = *reinterpret_cast<const Object *>(item + 0x4E0);
         NSArray *snapshot = urls.copy;
-        dispatch_block_t save = ^{
-            @autoreleasepool {
-                NSData *data = cachedData(identifier);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [YMStickerSave saveFromSources:snapshot cachedData:data];
-                });
-            }
+        Action action = [selected, snapshot] {
+            save(loader, selected.lock(), snapshot);
         };
-        Action action = [save] { dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), save); };
         reinterpret_cast<AddAction>(base + addVA)(menu, &title, action, reinterpret_cast<const void *>(base + styleVA));
-        YMLog(@"[StickerSave] menu added, id=%d sources=%lu", identifier.length == 32, (unsigned long)snapshot.count);
     }
 }
 
@@ -4897,11 +4870,8 @@ static void install() {
         YMLog(@"[StickerSave] incompatible menu layout");
         return;
     }
-    if (YMWeChatCodeMatches(base + 0x29F9870, 0x310, 0xa87f2bc1f90a502dULL) &&
-        YMWeChatCodeMatches(base + 0x4593440, 0xD80, 0x8f43c5ad9e6aa4c8ULL) &&
-        YMWeChatCodeMatches(base + 0xF31D40, 0xD0, 0x80c366a71d85ab6bULL)) {
-        readCache = reinterpret_cast<ReadCache>(base + 0x29F9870);
-    }
+    loader = loaderForImage(base);
+    if (!loader.root) YMLog(@"[StickerSave] native loader unavailable");
     const uintptr_t slot = base + 0x7E814E8 + 0x1C8;
     mach_vm_address_t region = slot;
     mach_vm_size_t size;

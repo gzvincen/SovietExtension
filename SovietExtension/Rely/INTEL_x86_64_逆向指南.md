@@ -402,10 +402,22 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 | `0x7E814E8 + 0x1C8` | 表情菜单方法槽，原指针为 `0x65BDD0` |
 | `0x1F52470` | XMenu 添加动作，参数包括 Qt 5 字符串、libc++ 回调和默认样式 |
 | 控制器 `+0x128`、`+0x338`、`+0x4E0` | 消息类型 47、消息详情、渲染表情信息 |
-| `0x29F9870` | 微信渲染路径中按表情资源 ID 读取原图的接口 |
+| `0x65A0C7`、`0x41F9F10` | 聊天视图获取当前账号的表情服务 |
+| `0x3AD66D0`、`0x3B0D8A0` | 创建原生表情加载请求并提交回调 |
+| `0x3B0E000` | 微信在自己的协程内取缓存，未命中时请求加载 |
+| `0x4752C30` | 微信调用 MultiMediaDyn 的 WXGF 图片转换流程 |
 
-右键时只复制选中消息的资源 ID、`cdnurl` 和 `externurl`，不跨线程保存微信对象。
-用户点保存后在后台读微信缓存。若缓存缺失或格式不支持，才用临时会话请求允许的 HTTPS 地址，
+**不能在 GCD 队列或主线程直接调用同步缓存读取函数。** 两次实机崩溃都经过
+`0x29F9870 → 0x4593440 → 0x63CBC70 → 0x63BD610`。末段检查当前线程的协程上下文，
+缺失时会调用 `abort()`，C++ 异常处理无法捕获。切换到另一个普通线程也无法解决。
+
+右键时保留选中表情信息的弱引用，并复制 `cdnurl` 和 `externurl`，不保留聊天窗口或消息控制器。
+点击保存后由 `StickerLoader.h` 从主线程提交与聊天视图相同的异步任务。回调复制原始字节，
+再回主线程处理保存。原生结果与 12 秒超时只接受一次，防止延迟回调重复弹窗。
+部分表情返回以 `wxgf` 开头的微信专用数据，不能直接交给 ImageIO。核对转换代码和导入桩指纹后，
+用微信自身的 `wxam_dec_getWXGFInfo_5` 检查尺寸和帧数，再用 `wxam_dec_wxam2pic_5`
+转换。返回 -206 表示缓冲区太小，在 32 MiB 上限内按需重试一次。其他图片不转码。
+若加载失败、超时或格式不支持，才用临时会话请求允许的 HTTPS 地址，
 对重定向重新检查域名。部分历史表情没有地址或不支持 HTTPS，不能只依赖下载。
 用 ImageIO 判断格式并原样保存文件，不用缩略图替代。日志不记录 ID、资源地址或保存路径。
 
@@ -417,10 +429,19 @@ clang -std=gnu17 -fobjc-arc -fblocks -Wno-deprecated-declarations \
     -I SovietExtension/SovietExtension -framework Foundation -framework AppKit \
     -framework ImageIO -framework CoreGraphics SovietExtension/Tests/StickerSaveTests.m \
     -o "$test_dir/sticker-tests" && "$test_dir/sticker-tests"
+clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include/c++/v1" \
+    -fobjc-arc -fblocks -I SovietExtension/SovietExtension -framework Foundation \
+    SovietExtension/Tests/StickerLoaderTests.mm -o "$test_dir/sticker-loader-tests" && \
+    "$test_dir/sticker-loader-tests"
 ```
 
-实机验证时分别右键单独发送的表情、普通图片和文字，检查额外菜单只出现在表情上。
-选一张动图保存后用快速查看播放，换一张表情试取消保存，并确认原有菜单仍能正常使用。
+模拟服务无法验证微信的协程环境。实机验收需从聊天中的独立表情右键打开菜单，点击保存，
+在系统面板写入文件并解码检查内容，再重复操作并取消。确认进程未更换、没有新崩溃报告，
+并且在超时后没有第二个面板。普通图片、文字菜单不应增加表情保存操作。
+
+270604 实机回归已对同一条 WXGF 静态表情执行「保存 → 取消 → 再保存」。
+两次导出均为可解码的 JPEG，逐字节一致。取消未写入文件，微信进程保持不变。
+标准双帧 GIF 已在离线测试中验证，动态 WXGF 仍需单独实测。
 
 ## 需要逆向填入的字段
 

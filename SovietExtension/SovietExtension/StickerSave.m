@@ -28,7 +28,8 @@ static NSString *YMStickerExtension(NSData *data) {
     NSString *ext = nil;
     if (type && CGImageSourceGetStatus(image) == kCGImageStatusComplete && CGImageSourceGetCount(image)) {
         ext = @{@"com.compuserve.gif":@"gif", @"public.png":@"png", @"public.jpeg":@"jpg",
-                @"org.webmproject.webp":@"webp", @"public.heic":@"heic", @"public.avif":@"avif"}[type];
+                @"org.webmproject.webp":@"webp", @"public.heic":@"heic", @"public.avif":@"avif",
+                @"public.heif":@"heif", @"public.tiff":@"tiff", @"com.microsoft.bmp":@"bmp"}[type];
     }
     CFRelease(image);
     return ext;
