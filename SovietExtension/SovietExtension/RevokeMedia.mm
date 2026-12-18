@@ -1,7 +1,7 @@
 #import "RevokeMedia.h"
 
 #if defined(__x86_64__)
-#import <mach/mach.h>
+#import "WeChatImage.h"
 #include <cstddef>
 #include <exception>
 #include <functional>
@@ -43,29 +43,17 @@ struct MediaAPI {
     Subscription (*subscribe)(Task *, const Observer *);
 };
 
-// 检查每个完整函数的编译结果，避免在同版本号的不同切片上误用对象布局。
-// FNV-1a 只用于识别代码版本。账号和 dylib UUID 由 YMVerifiedWeChatAccount 校验。
-static bool matches(uintptr_t address, size_t length, uint64_t expected) {
-    uint8_t bytes[4096];
-    vm_size_t copied = 0;
-    if (length > sizeof(bytes) || vm_read_overwrite(mach_task_self(), address, length,
-            reinterpret_cast<vm_address_t>(bytes), &copied) != KERN_SUCCESS || copied != length) return false;
-    uint64_t hash = 14695981039346656037ULL;
-    for (size_t i = 0; i < length; i++) hash = (hash ^ bytes[i]) * 1099511628211ULL;
-    return hash == expected;
-}
-
 static const MediaAPI *apiForImage(uintptr_t base) {
     if (!base) return nullptr;
     static MediaAPI api = {};
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        if (!matches(base + 0x8D9460,  0x160, 0x5d0137d222806f7aULL) ||
-            !matches(base + 0x4835980, 0xF90, 0xe5d462c07d026a7fULL) ||
-            !matches(base + 0x48ABFE0, 0xBA0, 0xfaaf10e019f6febeULL) ||
-            !matches(base + 0x48AD1B0, 0x010, 0xee488723618245e2ULL) ||
-            !matches(base + 0x3D100D0, 0x2A0, 0x8a27fc8e59edcaedULL) ||
-            !matches(base + 0x1843520, 0x230, 0x5323a62dc5cffc11ULL)) {
+        if (!YMWeChatCodeMatches(base + 0x8D9460,  0x160, 0x5d0137d222806f7aULL) ||
+            !YMWeChatCodeMatches(base + 0x4835980, 0xF90, 0xe5d462c07d026a7fULL) ||
+            !YMWeChatCodeMatches(base + 0x48ABFE0, 0xBA0, 0xfaaf10e019f6febeULL) ||
+            !YMWeChatCodeMatches(base + 0x48AD1B0, 0x010, 0xee488723618245e2ULL) ||
+            !YMWeChatCodeMatches(base + 0x3D100D0, 0x2A0, 0x8a27fc8e59edcaedULL) ||
+            !YMWeChatCodeMatches(base + 0x1843520, 0x230, 0x5323a62dc5cffc11ULL)) {
             NSLog(@"[RevokeForward] media unavailable: incompatible build");
             return;
         }

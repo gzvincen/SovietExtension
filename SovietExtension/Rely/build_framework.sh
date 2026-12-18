@@ -90,7 +90,7 @@ clang++ -dynamiclib \
     -stdlib=libc++ \
     -install_name "@rpath/${FRAMEWORK_NAME}.framework/Versions/A/${FRAMEWORK_NAME}" \
     -compatibility_version 1.0.0 -current_version 1.0.0 \
-    -framework Foundation -framework AppKit -framework Cocoa -framework UserNotifications -lobjc \
+    -framework Foundation -framework AppKit -framework Cocoa -framework UserNotifications -framework ImageIO -lobjc \
     "${OBJECTS[@]}" \
     -o "${BUILD_DIR}/${FRAMEWORK_NAME}"
 

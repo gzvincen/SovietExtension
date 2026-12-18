@@ -391,6 +391,37 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 本人对话的撤回说明及群信息外，还要在手机上试听语音、播放视频、下载附件并打开分享卡片。
 每条媒体应只收到一次。测试时无需将聊天数据写入仓库。
 
+### 4.2.1 / 270604 右键保存自定义表情
+
+聊天区的右键菜单由 Qt `XMenu` 构建，AppKit 的 `NSMenu` 拿不到消息对象。
+`StickerMenu270604` 只接入独立表情控制器的菜单构建方法。先执行原方法，然后追加
+「保存表情到本地…」。安装前验证版本、切片 UUID、方法指纹、默认样式与原虚表槽。
+
+| 270604 Intel 位置 | 用途 |
+| --- | --- |
+| `0x7E814E8 + 0x1C8` | 表情菜单方法槽，原指针为 `0x65BDD0` |
+| `0x1F52470` | XMenu 添加动作，参数包括 Qt 5 字符串、libc++ 回调和默认样式 |
+| 控制器 `+0x128`、`+0x338`、`+0x4E0` | 消息类型 47、消息详情、渲染表情信息 |
+| `0x29F9870` | 微信渲染路径中按表情资源 ID 读取原图的接口 |
+
+右键时只复制选中消息的资源 ID、`cdnurl` 和 `externurl`，不跨线程保存微信对象。
+用户点保存后在后台读微信缓存。若缓存缺失或格式不支持，才用临时会话请求允许的 HTTPS 地址，
+对重定向重新检查域名。部分历史表情没有地址或不支持 HTTPS，不能只依赖下载。
+用 ImageIO 判断格式并原样保存文件，不用缩略图替代。日志不记录 ID、资源地址或保存路径。
+
+在仓库根目录运行离线测试，使用模拟网络响应和临时文件，无需登录微信。
+
+```sh
+test_dir="$(mktemp -d)"
+clang -std=gnu17 -fobjc-arc -fblocks -Wno-deprecated-declarations \
+    -I SovietExtension/SovietExtension -framework Foundation -framework AppKit \
+    -framework ImageIO -framework CoreGraphics SovietExtension/Tests/StickerSaveTests.m \
+    -o "$test_dir/sticker-tests" && "$test_dir/sticker-tests"
+```
+
+实机验证时分别右键单独发送的表情、普通图片和文字，检查额外菜单只出现在表情上。
+选一张动图保存后用快速查看播放，换一张表情试取消保存，并确认原有菜单仍能正常使用。
+
 ## 需要逆向填入的字段
 
 文件：`SovietExtension/RevokePatch.mm`，`#elif defined(__x86_64__)` 分支下对应版本的 profile。

@@ -10,6 +10,8 @@
 #import "RevokePatch.h"
 #import "RevokeForward.h"
 #import "RevokeMedia.h"
+#import "StickerSave.h"
+#import "WeChatImage.h"
 #import "AntiUpdate.h"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
@@ -29,6 +31,8 @@
 #import "AutoLogin.h"
 
 #include <string>
+#include <functional>
+#include <memory>
 #include <vector>
 #include <time.h>
 #include <atomic>
@@ -4796,6 +4800,125 @@ static BOOL YMForwardImageMatches(const YMRevokeForwardLayout &layout) {
     });
     return matches;
 }
+
+// 4.2.1 Intel 270604。微信的聊天菜单是 Qt XMenu，独立表情有自己的菜单构建方法。
+namespace StickerMenu270604 {
+using Populate = void (*)(void *, void *, void *);
+using Action = std::function<void()>;
+using AddAction = void *(*)(void *, const void *, const Action &, const void *);
+constexpr uintptr_t populateVA = 0x65BDD0, addVA = 0x1F52470, styleVA = 0x8510930;
+
+// 等价于 Qt 5 的 QStringLiteral。静态 QArrayData 的引用计数为 -1，菜单可持有副本。
+struct Title {
+    int32_t refs = -1, length = 8;
+    uint32_t flags = 0, padding = 0;
+    intptr_t offset = 24;
+    char16_t text[9] = u"保存表情到本地…";
+};
+static_assert(offsetof(Title, text) == 24 && sizeof(Action) == 48);
+static constexpr Title literal;
+static constexpr auto title = &literal;
+
+// 对应微信表情渲染器按资源 ID 读取本地原图的返回值。只在用户点击保存后调用。
+struct CachedSticker {
+    std::shared_ptr<const std::string> bytes;
+    uint32_t type;
+};
+using ReadCache = std::shared_ptr<CachedSticker> (*)(void *, const std::string &, bool);
+static_assert(sizeof(CachedSticker) == 24 && sizeof(std::string) == 24);
+static ReadCache readCache;
+
+static NSData *cachedData(NSString *identifier) {
+    if (!readCache || identifier.length != 32 ||
+        [identifier rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:
+            @"0123456789abcdefABCDEF"].invertedSet].location != NSNotFound) return nil;
+    try {
+        // 270604 的实现不读取第二个寄存器参数。false 表示普通表情，非搜索结果。
+        auto result = readCache(nullptr, std::string(identifier.UTF8String), false);
+        if (!result || !result->bytes || result->bytes->empty() || result->bytes->size() > YMStickerMaxBytes)
+            return nil;
+        return [NSData dataWithBytes:result->bytes->data() length:result->bytes->size()];
+    } catch (...) {
+        return nil;
+    }
+}
+
+static NSString *collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintptr_t expectedClass,
+                         uintptr_t idOffset, uintptr_t cdnOffset, uintptr_t alternateOffset) {
+    uintptr_t info, vtable;
+    if (!YMSafeReadPointer(field, &info) || !YMSafeReadPointer(info, &vtable) || vtable != expectedClass) return nil;
+    for (uintptr_t offset : {cdnOffset, alternateOffset}) {
+        NSString *source = YMForwardString(info + offset);
+        if (source.length) [sources addObject:[source stringByReplacingOccurrencesOfString:@"&amp;" withString:@"&"]];
+    }
+    return YMForwardString(info + idOffset);
+}
+
+static void populate(void *model, void *context, void *menu) {
+    const uintptr_t base = YMWeChatDylibSlide;
+    reinterpret_cast<Populate>(base + populateVA)(model, context, menu);
+    @autoreleasepool {
+        uintptr_t item = reinterpret_cast<uintptr_t>(model), menuClass;
+        uint32_t type;
+        if (!NSThread.isMainThread || !YMSafeReadUInt32(item + 0x128, &type) || type != 47 ||
+            !YMSafeReadPointer(reinterpret_cast<uintptr_t>(menu), &menuClass) || menuClass != base + 0x7FC80C0) {
+            YMLog(@"[StickerSave] unexpected menu or item");
+            return;
+        }
+        // 只复制本条表情的资源 ID 和原图地址。用户选择菜单时消息可能已经滚出视图。
+        NSMutableArray *urls = [NSMutableArray array];
+        NSString *messageID = collect(urls, item + 0x338, base + 0x811CB70, 0x1B0, 0x1E0, 0x250);
+        NSString *renderID = collect(urls, item + 0x4E0, base + 0x81178C8, 0x10, 0xA0, 0xB8);
+        NSString *identifier = renderID.length ? renderID : messageID;
+        NSArray *snapshot = urls.copy;
+        dispatch_block_t save = ^{
+            @autoreleasepool {
+                NSData *data = cachedData(identifier);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [YMStickerSave saveFromSources:snapshot cachedData:data];
+                });
+            }
+        };
+        Action action = [save] { dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), save); };
+        reinterpret_cast<AddAction>(base + addVA)(menu, &title, action, reinterpret_cast<const void *>(base + styleVA));
+        YMLog(@"[StickerSave] menu added, id=%d sources=%lu", identifier.length == 32, (unsigned long)snapshot.count);
+    }
+}
+
+static void install() {
+    const auto *profile = YMGetActiveProfile();
+    const uintptr_t base = YMWeChatDylibSlide;
+    if (!base || !profile || strcmp(profile->buildVersion, "270604") ||
+        !profile->forward.imageUUID || !YMForwardImageMatches(profile->forward)) return;
+    uintptr_t style;
+    if (!YMWeChatCodeMatches(base + populateVA, 0x570, 0xae0a87136c1ba221ULL) ||
+        !YMWeChatCodeMatches(base + addVA, 0x1B0, 0x712fdabe75063dfcULL) ||
+        !YMSafeReadPointer(base + 0x7FC2FD8, &style) || style != base + styleVA) {
+        YMLog(@"[StickerSave] incompatible menu layout");
+        return;
+    }
+    if (YMWeChatCodeMatches(base + 0x29F9870, 0x310, 0xa87f2bc1f90a502dULL) &&
+        YMWeChatCodeMatches(base + 0x4593440, 0xD80, 0x8f43c5ad9e6aa4c8ULL) &&
+        YMWeChatCodeMatches(base + 0xF31D40, 0xD0, 0x80c366a71d85ab6bULL)) {
+        readCache = reinterpret_cast<ReadCache>(base + 0x29F9870);
+    }
+    const uintptr_t slot = base + 0x7E814E8 + 0x1C8;
+    mach_vm_address_t region = slot;
+    mach_vm_size_t size;
+    vm_region_basic_info_data_64_t info = {};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (mach_vm_region(mach_task_self(), &region, &size, VM_REGION_BASIC_INFO_64,
+                       (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS) return;
+    if (object) mach_port_deallocate(mach_task_self(), object);
+    if (region > slot || !(info.protection & VM_PROT_READ)) return;
+    if (YMWritePointer(slot, (uintptr_t)&populate, base + populateVA, "StickerSave") &&
+        !(info.protection & VM_PROT_WRITE)) {
+        if (vm_protect(mach_task_self(), trunc_page(slot), vm_page_size, false, info.protection) != KERN_SUCCESS)
+            YMLog(@"[StickerSave] could not restore menu page protection");
+    }
+}
+}
 #endif
 
 NSString *YMVerifiedWeChatAccount(void) {
@@ -6522,6 +6645,9 @@ static void YMInstallAssistantMenu(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [[MenuManager shareInstance] initAssistantMenuItems];
+#if defined(__x86_64__)
+        StickerMenu270604::install();
+#endif
     });
 }
 
