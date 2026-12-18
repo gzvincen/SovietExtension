@@ -416,7 +416,10 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 再回主线程处理保存。原生结果与 12 秒超时只接受一次，防止延迟回调重复弹窗。
 部分表情返回以 `wxgf` 开头的微信专用数据，不能直接交给 ImageIO。核对转换代码和导入桩指纹后，
 用微信自身的 `wxam_dec_getWXGFInfo_5` 检查尺寸和帧数，再用 `wxam_dec_wxam2pic_5`
-转换。返回 -206 表示缓冲区太小，在 32 MiB 上限内按需重试一次。其他图片不转码。
+转换。MultiMediaDyn v5 的 32 字节选项结构中，首字段 0 只导出首帧 JPEG，
+多帧 WXGF 必须将该字段设为 3 才能输出 GIF。用 ImageIO 核实 GIF 格式、完整性及
+帧数是否与源数据一致。返回 -206 表示缓冲区太小，在 32 MiB 上限内使用相同选项
+按需重试一次。原生 GIF 等标准图片不转码。
 若加载失败、超时或格式不支持，才用临时会话请求允许的 HTTPS 地址，
 对重定向重新检查域名。部分历史表情没有地址或不支持 HTTPS，不能只依赖下载。
 用 ImageIO 判断格式并原样保存文件，不用缩略图替代。日志不记录 ID、资源地址或保存路径。
@@ -430,7 +433,7 @@ clang -std=gnu17 -fobjc-arc -fblocks -Wno-deprecated-declarations \
     -framework ImageIO -framework CoreGraphics SovietExtension/Tests/StickerSaveTests.m \
     -o "$test_dir/sticker-tests" && "$test_dir/sticker-tests"
 clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include/c++/v1" \
-    -fobjc-arc -fblocks -I SovietExtension/SovietExtension -framework Foundation \
+    -fobjc-arc -fblocks -I SovietExtension/SovietExtension -framework Foundation -framework ImageIO \
     SovietExtension/Tests/StickerLoaderTests.mm -o "$test_dir/sticker-loader-tests" && \
     "$test_dir/sticker-loader-tests"
 ```
@@ -441,7 +444,10 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 
 270604 实机回归已对同一条 WXGF 静态表情执行「保存 → 取消 → 再保存」。
 两次导出均为可解码的 JPEG，逐字节一致。取消未写入文件，微信进程保持不变。
-标准双帧 GIF 已在离线测试中验证，动态 WXGF 仍需单独实测。
+离线测试确认标准双帧 GIF 的字节保持不变。用微信自带的 MultiMediaDyn 转换 4 帧
+WXGF 测试样本，输出 GIF 的帧时长依次为 80、100、160、240 毫秒，与输入一致。
+实机对同一条动态 WXGF 做前后对照，旧版只导出首帧 JPEG，修复后导出 32 帧 GIF。
+逐帧解码确认各帧画面不同，每帧 100 毫秒，整段 3.2 秒，无限循环。
 
 ## 需要逆向填入的字段
 

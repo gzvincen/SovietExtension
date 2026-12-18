@@ -62,23 +62,37 @@ static void waitFor(unsigned expected) {
 }
 
 static void testImageData() {
+    // 两帧纯色 GIF，延时分别为 80 和 170 毫秒。
+    static NSData *animation = [[NSData alloc] initWithBase64EncodedString:
+        @"R0lGODlhDAAYAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACAAAACwA"
+         "AAAADAAYAAAIHgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFiwwDAgAh+QQBEQABACwAAAAA"
+         "DAAYAIEAAP8AAAAAAAAAAAAIHgABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFiwwDAgA7"
+        options:0];
     static int converted;
+    static int frames = 2;
     WxgfCodec codec = {
         [](const void *, int length, WxgfInfo *info) {
             assert(length == 40);
-            *info = {12, 24, 2, {}};
+            *info = {12, 24, frames, {}};
             return 0;
         },
-        [](const void *, int, void *output, int *size, WxgfOptions) {
+        [](const void *, int, void *output, int *size, WxgfOptions options) {
+            assert(static_cast<uint32_t>(options.format) == (frames > 1 ? 3U : 0U));
+            for (uint32_t field : options.reserved) assert(field == 0);
             converted++;
+            if (frames == 1) {
+                memcpy(output, "JPEG", 4);
+                *size = 4;
+                return 0;
+            }
             if (converted == 1) {
                 assert(*size == 4096);
                 *size = 5000;
                 return -206;
             }
-            assert(*size == 5000);
-            memcpy(output, "GIF89a", 6);
-            *size = 6;
+            if (converted == 2) assert(*size == 5000);
+            memcpy(output, animation.bytes, animation.length);
+            *size = static_cast<int>(animation.length);
             return 0;
         }
     };
@@ -87,7 +101,13 @@ static void testImageData() {
     source->resize(40);
     assert(!imageData({}, source));
     NSData *data = imageData(codec, source);
-    assert(data.length == 6 && !memcmp(data.bytes, "GIF89a", 6) && converted == 2);
+    assert([data isEqual:animation] && converted == 2);
+    auto original = std::make_shared<std::string>(static_cast<const char *>(animation.bytes), animation.length);
+    assert([imageData(codec, original) isEqual:animation] && converted == 2);
+    frames = 3;
+    assert(!imageData(codec, source)); // 转换结果少了一帧。
+    frames = 1;
+    assert(imageData(codec, source).length == 4);
     codec.convert = [](const void *, int, void *, int *size, WxgfOptions) {
         *size = YMStickerMaxBytes + 1;
         return -206;

@@ -1,6 +1,7 @@
 #pragma once
 #import "StickerSave.h"
 #import "WeChatImage.h"
+#import <ImageIO/ImageIO.h>
 #include <functional>
 #include <algorithm>
 #include <cstring>
@@ -16,12 +17,12 @@ using Callback = std::function<void(const Bytes &)>;
 using Finish = void (^)(NSData *);
 static_assert(sizeof(Object) == 16 && sizeof(std::string) == 24 && sizeof(Callback) == 48);
 
-// 微信会把部分表情缓存为 WXGF。调用当前切片已经使用的 MultiMediaDyn v5 接口，
-// 使用与微信图片导出相同的默认转换选项，标准图片则保持字节不变。
+// 微信会把部分表情缓存为 WXGF。MultiMediaDyn v5 默认只导出首帧 JPEG。
 struct WxgfInfo {
     int32_t width, height, frames, reserved[8];
 };
-struct WxgfOptions { uint32_t fields[8]; };
+enum class WxgfFormat : uint32_t { JPEG = 0, GIF = 3 };
+struct WxgfOptions { WxgfFormat format; uint32_t reserved[7]; };
 struct WxgfCodec {
     int (*inspect)(const void *, int, WxgfInfo *);
     int (*convert)(const void *, int, void *, int *, WxgfOptions);
@@ -40,15 +41,27 @@ static inline NSData *imageData(WxgfCodec codec, const Bytes &bytes) {
         info.width > 8192 || info.height > 8192 || info.frames <= 0 || info.frames > 1024) return nil;
     const int64_t pixels = int64_t(info.width) * info.height * info.frames;
     if (pixels > 128 * 1024 * 1024) return nil;
+    const WxgfOptions options = {info.frames > 1 ? WxgfFormat::GIF : WxgfFormat::JPEG, {}};
     int capacity = static_cast<int>(std::clamp<int64_t>(pixels * 3, 4096, YMStickerMaxBytes));
     for (int attempt = 0; attempt < 2; ++attempt) {
         NSMutableData *output = [NSMutableData dataWithLength:capacity];
         int used = capacity;
-        int status = codec.convert(input, length, output.mutableBytes, &used, {});
+        int status = codec.convert(input, length, output.mutableBytes, &used, options);
         if (used <= 0 || used > static_cast<int>(YMStickerMaxBytes)) return nil;
         if (status == 0 && used <= capacity) {
             output.length = used;
-            NSLog(@"[StickerSave] converted WXGF");
+            if (info.frames > 1) {
+                // 转换器也可能在只输出首帧时返回成功。先核对格式和帧数再交给保存面板。
+                CGImageSourceRef gif = CGImageSourceCreateWithData((__bridge CFDataRef)output, NULL);
+                if (!gif) return nil;
+                const bool valid = CGImageSourceGetType(gif) &&
+                    CFEqual(CGImageSourceGetType(gif), CFSTR("com.compuserve.gif")) &&
+                    CGImageSourceGetCount(gif) == static_cast<size_t>(info.frames) &&
+                    CGImageSourceGetStatus(gif) == kCGImageStatusComplete;
+                CFRelease(gif);
+                if (!valid) return nil;
+            }
+            NSLog(@"[StickerSave] converted WXGF frames=%d", info.frames);
             return output;
         }
         // -206 时解码器返回所需容量，最多按该长度重试一次。
