@@ -12,6 +12,7 @@
 #import "RevokeMedia.h"
 #if defined(__x86_64__)
 #import "StickerLoader.h"
+#import "VoiceForward.h"
 #import "VoiceSave.h"
 #endif
 #import "AntiUpdate.h"
@@ -4836,6 +4837,7 @@ static bool matches(uintptr_t item, void *menu, uint32_t expectedType) {
 }
 
 static StickerMenu270604::Loader loader;
+static VoiceMenu270604::Picker voicePicker;
 
 static bool collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintptr_t expectedClass,
                     uintptr_t cdnOffset, uintptr_t alternateOffset) {
@@ -4891,7 +4893,14 @@ static void populateVoice(void *model, void *context, void *menu) {
         static constexpr Title saveTitle(u"保存语音到本地…");
         addAction(menu, &copyTitle, [selected] { exportVoice(selected, Destination::Clipboard); });
         addAction(menu, &saveTitle, [selected] { exportVoice(selected, Destination::File); });
-        YMLog(@"[VoiceSave] menu ready");
+        if (context && voicePicker.show) {
+            const auto &host = *static_cast<const Picker::Context *>(context);
+            if (auto action = forwardAction(voicePicker, selected, host)) {
+                static constexpr Title forwardTitle(u"转发语音…");
+                addAction(menu, &forwardTitle, action);
+                YMLog(@"[VoiceForward] menu ready");
+            }
+        }
     }
 }
 
@@ -4931,6 +4940,7 @@ static void install() {
     if (YMWeChatCodeMatches(base + voiceVA, 0x10, 0x23e2ef430aab7803ULL) &&
         YMWeChatCodeMatches(base + 0x716130, 0x2D0, 0x55b89efae7a042f2ULL) &&
         VoiceMenu270604::prepare(base)) {
+        voicePicker = VoiceMenu270604::pickerForImage(base);
         installSlot(base + 0x7E90C00 + 0x1C8, populateVoice, base + voiceVA, "VoiceSave");
     } else {
         YMLog(@"[VoiceSave] incompatible layout");

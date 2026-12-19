@@ -486,6 +486,30 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 均识别出 16 kHz 单声道 PCM，完整解码成功。再次保存并取消后没有生成第二个文件，
 微信进程保持不变。已复测同一聊天中表情的图片保存面板。未向联系人发送测试消息。
 
+### 4.2.1 / 270604 右键转发单条语音
+
+普通单条消息菜单在 `0x5CB1F0` 进行可转发性检查，默认不为类型 34 添加转发项。
+语音模型仍有单条转发方法。插件只在语音菜单中追加「转发语音…」，沿用微信原有的
+联系人选择和确认流程。此操作不生成 WAV，也不调用防撤回的本人转发接口。
+
+`VoiceForward.h` 核对入口指纹和语音模型虚表，在生成菜单和点击时检查消息状态、
+场景和窗口是否有效。参照普通菜单回调 `0x5E6560`，保留模型弱引用和微信窗口上下文。
+点击后调用虚表 `+0x1E8` 的 `0x5CF250`，由微信复制选中的消息并显示 `0x18410F0`
+的选择窗口。插件不写入收件人，取消时不会另行提交任务。
+
+在 Intel Mac 上执行以下离线测试，模拟消息释放、消息切换、窗口关闭、受限场景和非主线程。
+
+```sh
+test_dir="$(mktemp -d)"
+clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include/c++/v1" \
+    -fobjc-arc -fblocks -Wno-deprecated-declarations -I SovietExtension/SovietExtension \
+    -framework Foundation SovietExtension/Tests/VoiceForwardTests.mm \
+    -o "$test_dir/voice-picker-tests" && "$test_dir/voice-picker-tests"
+```
+
+实机右键语音后已打开微信的 Send To 对话框，初始没有勾选联系人，发送按钮禁用。
+取消后可再次打开，微信进程保持不变。没有向其他账号发送测试消息，尚未验证接收和播放。
+
 ## 需要逆向填入的字段
 
 文件：`SovietExtension/RevokePatch.mm`，`#elif defined(__x86_64__)` 分支下对应版本的 profile。
