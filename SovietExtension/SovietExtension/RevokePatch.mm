@@ -12,6 +12,7 @@
 #import "RevokeMedia.h"
 #if defined(__x86_64__)
 #import "StickerLoader.h"
+#import "VoiceSave.h"
 #endif
 #import "AntiUpdate.h"
 #import <Foundation/Foundation.h>
@@ -4802,25 +4803,39 @@ static BOOL YMForwardImageMatches(const YMRevokeForwardLayout &layout) {
     return matches;
 }
 
-// 4.2.1 Intel 270604。微信的聊天菜单是 Qt XMenu，独立表情有自己的菜单构建方法。
-namespace StickerMenu270604 {
+// 4.2.1 Intel 270604。Qt XMenu 的消息菜单按类型分别安装。
+namespace ChatMenu270604 {
 using Populate = void (*)(void *, void *, void *);
 using Action = std::function<void()>;
 using AddAction = void *(*)(void *, const void *, const Action &, const void *);
-constexpr uintptr_t populateVA = 0x65BDD0, addVA = 0x1F52470, styleVA = 0x8510930;
+constexpr uintptr_t addVA = 0x1F52470, styleVA = 0x8510930;
+constexpr uintptr_t stickerVA = 0x65BDD0, voiceVA = 0x716400;
 
 // 等价于 Qt 5 的 QStringLiteral。静态 QArrayData 的引用计数为 -1，菜单可持有副本。
+template<size_t N>
 struct Title {
-    int32_t refs = -1, length = 8;
+    int32_t refs = -1, length = N - 1;
     uint32_t flags = 0, padding = 0;
     intptr_t offset = 24;
-    char16_t text[9] = u"保存表情到本地…";
+    char16_t text[N];
+    constexpr explicit Title(const char16_t (&name)[N]) { std::copy_n(name, N, text); }
 };
-static_assert(offsetof(Title, text) == 24 && sizeof(Action) == 48);
-static constexpr Title literal;
-static constexpr auto title = &literal;
+static_assert(offsetof(Title<9>, text) == 24 && sizeof(Action) == 48);
 
-static Loader loader;
+static void addAction(void *menu, const void *title, const Action &action) {
+    const uintptr_t base = YMWeChatDylibSlide;
+    reinterpret_cast<AddAction>(base + addVA)(menu, &title, action, reinterpret_cast<const void *>(base + styleVA));
+}
+
+static bool matches(uintptr_t item, void *menu, uint32_t expectedType) {
+    uintptr_t menuClass;
+    uint32_t type;
+    return NSThread.isMainThread && YMSafeReadUInt32(item + 0x128, &type) && type == expectedType &&
+           YMSafeReadPointer(reinterpret_cast<uintptr_t>(menu), &menuClass) &&
+           menuClass == YMWeChatDylibSlide + 0x7FC80C0;
+}
+
+static StickerMenu270604::Loader loader;
 
 static bool collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintptr_t expectedClass,
                     uintptr_t cdnOffset, uintptr_t alternateOffset) {
@@ -4833,14 +4848,13 @@ static bool collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintpt
     return true;
 }
 
-static void populate(void *model, void *context, void *menu) {
+static void populateSticker(void *model, void *context, void *menu) {
+    using namespace StickerMenu270604;
     const uintptr_t base = YMWeChatDylibSlide;
-    reinterpret_cast<Populate>(base + populateVA)(model, context, menu);
+    reinterpret_cast<Populate>(base + stickerVA)(model, context, menu);
     @autoreleasepool {
-        uintptr_t item = reinterpret_cast<uintptr_t>(model), menuClass;
-        uint32_t type;
-        if (!NSThread.isMainThread || !YMSafeReadUInt32(item + 0x128, &type) || type != 47 ||
-            !YMSafeReadPointer(reinterpret_cast<uintptr_t>(menu), &menuClass) || menuClass != base + 0x7FC80C0) {
+        uintptr_t item = reinterpret_cast<uintptr_t>(model);
+        if (!matches(item, menu, 47)) {
             YMLog(@"[StickerSave] unexpected menu or item");
             return;
         }
@@ -4851,28 +4865,37 @@ static void populate(void *model, void *context, void *menu) {
         if (loader.root && collect(urls, item + 0x4E0, base + 0x81178C8, 0xA0, 0xB8))
             selected = *reinterpret_cast<const Object *>(item + 0x4E0);
         NSArray *snapshot = urls.copy;
-        Action action = [selected, snapshot] {
+        static constexpr Title title(u"保存表情到本地…");
+        addAction(menu, &title, [selected, snapshot] {
             save(loader, selected.lock(), snapshot);
-        };
-        reinterpret_cast<AddAction>(base + addVA)(menu, &title, action, reinterpret_cast<const void *>(base + styleVA));
+        });
     }
 }
 
-static void install() {
-    const auto *profile = YMGetActiveProfile();
+static void populateVoice(void *model, void *context, void *menu) {
+    using namespace VoiceMenu270604;
     const uintptr_t base = YMWeChatDylibSlide;
-    if (!base || !profile || strcmp(profile->buildVersion, "270604") ||
-        !profile->forward.imageUUID || !YMForwardImageMatches(profile->forward)) return;
-    uintptr_t style;
-    if (!YMWeChatCodeMatches(base + populateVA, 0x570, 0xae0a87136c1ba221ULL) ||
-        !YMWeChatCodeMatches(base + addVA, 0x1B0, 0x712fdabe75063dfcULL) ||
-        !YMSafeReadPointer(base + 0x7FC2FD8, &style) || style != base + styleVA) {
-        YMLog(@"[StickerSave] incompatible menu layout");
-        return;
+    reinterpret_cast<Populate>(base + voiceVA)(model, context, menu);
+    @autoreleasepool {
+        uintptr_t item = reinterpret_cast<uintptr_t>(model), self, owner, table;
+        // 核实 enable_shared_from_this 的别名指针。菜单关闭或消息释放后不再访问裸指针。
+        if (!matches(item, menu, 34) ||
+            !YMSafeReadPointer(item + 0x20, &self) || self != item ||
+            !YMSafeReadPointer(item + 0x28, &owner) || !YMSafeReadPointer(owner, &table) ||
+            table != base + 0x7E75C68) {
+            YMLog(@"[VoiceSave] unexpected menu or item");
+            return;
+        }
+        auto selected = *reinterpret_cast<const std::weak_ptr<void> *>(item + 0x20);
+        static constexpr Title copyTitle(u"复制语音文件");
+        static constexpr Title saveTitle(u"保存语音到本地…");
+        addAction(menu, &copyTitle, [selected] { exportVoice(selected, Destination::Clipboard); });
+        addAction(menu, &saveTitle, [selected] { exportVoice(selected, Destination::File); });
+        YMLog(@"[VoiceSave] menu ready");
     }
-    loader = loaderForImage(base);
-    if (!loader.root) YMLog(@"[StickerSave] native loader unavailable");
-    const uintptr_t slot = base + 0x7E814E8 + 0x1C8;
+}
+
+static void installSlot(uintptr_t slot, Populate populate, uintptr_t original, const char *name) {
     mach_vm_address_t region = slot;
     mach_vm_size_t size;
     vm_region_basic_info_data_64_t info = {};
@@ -4882,10 +4905,35 @@ static void install() {
                        (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS) return;
     if (object) mach_port_deallocate(mach_task_self(), object);
     if (region > slot || !(info.protection & VM_PROT_READ)) return;
-    if (YMWritePointer(slot, (uintptr_t)&populate, base + populateVA, "StickerSave") &&
+    if (YMWritePointer(slot, (uintptr_t)populate, original, name) &&
         !(info.protection & VM_PROT_WRITE)) {
         if (vm_protect(mach_task_self(), trunc_page(slot), vm_page_size, false, info.protection) != KERN_SUCCESS)
-            YMLog(@"[StickerSave] could not restore menu page protection");
+            YMLog(@"[%s] could not restore menu page protection", name);
+    }
+}
+
+static void install() {
+    const auto *profile = YMGetActiveProfile();
+    const uintptr_t base = YMWeChatDylibSlide;
+    if (!base || !profile || strcmp(profile->buildVersion, "270604") ||
+        !profile->forward.imageUUID || !YMForwardImageMatches(profile->forward)) return;
+    uintptr_t style;
+    if (!YMWeChatCodeMatches(base + addVA, 0x1B0, 0x712fdabe75063dfcULL) ||
+        !YMSafeReadPointer(base + 0x7FC2FD8, &style) || style != base + styleVA) {
+        YMLog(@"[ChatMenu] incompatible menu layout");
+        return;
+    }
+    if (YMWeChatCodeMatches(base + stickerVA, 0x570, 0xae0a87136c1ba221ULL)) {
+        loader = StickerMenu270604::loaderForImage(base);
+        if (!loader.root) YMLog(@"[StickerSave] native loader unavailable");
+        installSlot(base + 0x7E814E8 + 0x1C8, populateSticker, base + stickerVA, "StickerSave");
+    }
+    if (YMWeChatCodeMatches(base + voiceVA, 0x10, 0x23e2ef430aab7803ULL) &&
+        YMWeChatCodeMatches(base + 0x716130, 0x2D0, 0x55b89efae7a042f2ULL) &&
+        VoiceMenu270604::prepare(base)) {
+        installSlot(base + 0x7E90C00 + 0x1C8, populateVoice, base + voiceVA, "VoiceSave");
+    } else {
+        YMLog(@"[VoiceSave] incompatible layout");
     }
 }
 }
@@ -6616,7 +6664,7 @@ static void YMInstallAssistantMenu(void) {
                    dispatch_get_main_queue(), ^{
         [[MenuManager shareInstance] initAssistantMenuItems];
 #if defined(__x86_64__)
-        StickerMenu270604::install();
+        ChatMenu270604::install();
 #endif
     });
 }

@@ -105,19 +105,12 @@ static inline Loader loaderForImage(uintptr_t base) {
     };
 }
 
-static inline Object child(void *object, size_t offset) {
-    if (!object) return {};
-    auto table = *reinterpret_cast<uintptr_t **>(object);
-    using Getter = Object (*)(void *);
-    return reinterpret_cast<Getter>(table[offset / sizeof(uintptr_t)])(object);
-}
-
 static inline bool submit(const Loader &api, const Object &info, Finish finish) {
     if (!api.root || !info || !NSThread.isMainThread) return false;
     try {
         // 与 0x65A0C7 的初始化顺序一致，确保所有服务对象在提交前保持有效。
-        auto account = child(api.root(), 0x68);
-        auto services = child(account.get(), 0x30);
+        auto account = YMWeChatChild(api.root(), 0x68);
+        auto services = YMWeChatChild(account.get(), 0x30);
         if (!services) return false;
         auto descriptor = api.descriptor;
         auto service = api.service(services.get(), &descriptor);
