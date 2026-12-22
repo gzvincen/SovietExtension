@@ -24,6 +24,13 @@ static NSString *YMOneLine(NSString *value) {
             componentsJoinedByString:@" "];
 }
 
+static NSString *YMGroupTitle(NSString *value, NSString *session) {
+    NSString *name = [YMOneLine(value) stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!name.length || [name isEqualToString:session]) return nil;
+    return name;
+}
+
 static NSString *YMActor(NSString *prompt) {
     // 只解析有明确动词的提示。管理员代撤等情况同时保留微信原句。
     for (NSString *verb in @[@"撤回了", @"撤回一条", @"撤回一則", @" recalled ", @" retracted "]) {
@@ -218,7 +225,7 @@ static NSArray<NSString *> *YMForwardParts(NSString *header, NSString *body) {
     if ([author isEqualToString:account]) author = @"我";
     NSMutableString *header = [NSMutableString stringWithString:@"【拦截撤回】\n"];
     if (group) {
-        [header appendFormat:@"群聊：%@%@\n", title.length ? [YMOneLine(title) stringByAppendingString:@" "] : @"",
+        [header appendFormat:@"群聊：%@%@\n", title.length ? [title stringByAppendingString:@" "] : @"",
             self.session];
     } else {
         [header appendFormat:@"私聊：%@\n", self.session];
@@ -312,7 +319,13 @@ static NSArray<NSString *> *YMForwardParts(NSString *header, NSString *body) {
             [self deliverForAccount:account title:nil];
             return;
         }
-        // 只取对应会话的通知标题。群静音或通知已清理时仍可用群 ID 定位。
+        // 微信前台、群静音或自己撤回时可能没有系统通知。每次读当前会话，避免沿用旧群名。
+        NSString *name = YMGroupTitle(YMWeChatGroupName(self.session), self.session);
+        if (name.length) {
+            [self deliverForAccount:account title:name];
+            return;
+        }
+        // 微信暂时没有群资料时，才查询同一会话的最近通知。
         __block BOOL delivered = NO;
         void (^finish)(NSString *) = ^(NSString *title) {
             if (delivered) return;
@@ -325,16 +338,19 @@ static NSArray<NSString *> *YMForwardParts(NSString *header, NSString *body) {
         });
         [UNUserNotificationCenter.currentNotificationCenter getDeliveredNotificationsWithCompletionHandler:
             ^(NSArray<UNNotification *> *notifications) {
-                UNNotification *mostRecent = nil;
+                NSDate *latest = nil;
+                NSString *title = nil;
                 for (UNNotification *notification in notifications) {
                     UNNotificationContent *content = notification.request.content;
-                    if ([content.userInfo[@"chatname"] isEqual:self.session] && content.title.length &&
-                        (!mostRecent || [notification.date compare:mostRecent.date] == NSOrderedDescending)) {
-                        mostRecent = notification;
+                    if (![content.userInfo[@"chatname"] isEqual:self.session]) continue;
+                    NSString *candidate = YMGroupTitle(content.title, self.session);
+                    if (candidate && (!latest || [notification.date compare:latest] == NSOrderedDescending)) {
+                        latest = notification.date;
+                        title = candidate;
                     }
                 }
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    finish(mostRecent.request.content.title);
+                    finish(title);
                 });
             }];
     });

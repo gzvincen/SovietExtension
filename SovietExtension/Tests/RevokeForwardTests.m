@@ -8,6 +8,8 @@ static NSMutableArray<NSString *> *received;
 static void (^pendingGroup)(NSArray *);
 static id center;
 static BOOL switchAfterText;
+static NSDictionary<NSString *, NSString *> *roomNames;
+static NSUInteger lookupCount, notificationCount;
 
 @interface UNNotification (TestNotification)
 + (instancetype)notificationWithRequest:(UNNotificationRequest *)request date:(NSDate *)date;
@@ -23,6 +25,12 @@ static UNNotification *groupTitle(NSString *session, NSString *title, NSTimeInte
 }
 
 NSString *YMVerifiedWeChatAccount(void) { return current; }
+NSString *YMWeChatGroupName(NSString *session) {
+    NSCAssert(NSThread.isMainThread && ([session hasSuffix:@"@chatroom"] ||
+              [session hasSuffix:@"@im.chatroom"]), @"only look up groups on the main thread");
+    lookupCount++;
+    return roomNames[session];
+}
 
 @interface MMNotificationService : NSObject <UNUserNotificationCenterDelegate>
 @end
@@ -45,6 +53,7 @@ NSString *YMVerifiedWeChatAccount(void) { return current; }
 @implementation TestCenter
 + (id)currentNotificationCenter { return center; }
 - (void)getDeliveredNotificationsWithCompletionHandler:(void (^)(NSArray *))callback {
+    notificationCount++;
     pendingGroup = [callback copy];
 }
 @end
@@ -196,7 +205,9 @@ int main(void) {
         [received removeAllObjects];
         [event(@"123@chatroom", 9) enqueueForCurrentAccount];
         drain();
-        pendingGroup(@[groupTitle(@"123@chatroom", @"新群名", 1),
+        pendingGroup(@[groupTitle(@"123@chatroom", @"123@chatroom", 0),
+                       groupTitle(@"123@chatroom", @"   ", 0),
+                       groupTitle(@"123@chatroom", @"新群名", 1),
                        groupTitle(@"123@chatroom", @"旧群名", 60),
                        groupTitle(@"999@chatroom", @"另一个群", 0)]);
         drain();
@@ -339,6 +350,50 @@ int main(void) {
             drain();
             NSCAssert(mediaCount == before + 1 && received.count == captions + 1, @"one attachment per event");
         }
+        [received removeAllObjects];
+        NSUInteger notices = notificationCount;
+        NSUInteger lookups = lookupCount;
+        roomNames = @{@"111@chatroom": @"  项目群  ", @"222@im.chatroom": @"工作群"};
+        YMRevokeForward *local = event(@"111@chatroom", testID++);
+        local.fromUser = current;
+        local.toUser = local.session;
+        local.replacement = @"你撤回了一条消息";
+        [local enqueueForCurrentAccount];
+        [local enqueueForCurrentAccount];
+        drain();
+        NSCAssert(received.count == 1 && lookupCount == lookups + 1 && notificationCount == notices &&
+                  [received.lastObject containsString:@"群聊：项目群 111@chatroom\n"] &&
+                  [received.lastObject containsString:@"原发送者：我\n"], @"own recall without notifications");
+        roomNames = @{@"111@chatroom": @"新群名\n👩‍💻", @"222@im.chatroom": @"工作群"};
+        [event(@"111@chatroom", testID++) enqueueForCurrentAccount];
+        YMRevokeForward *im = event(@"222@im.chatroom", testID++);
+        im.type = 3;
+        im.submitMedia = ^BOOL{
+            NSCAssert([received.lastObject containsString:@"群聊：工作群 222@im.chatroom\n"],
+                      @"group name before media submission");
+            mediaCount++;
+            return YES;
+        };
+        NSUInteger beforeMedia = mediaCount;
+        [im enqueueForCurrentAccount];
+        drain();
+        NSCAssert(received.count == 3 && lookupCount == lookups + 3 && notificationCount == notices &&
+                  mediaCount == beforeMedia + 1 &&
+                  [received[1] containsString:@"群聊：新群名 👩‍💻 111@chatroom\n"], @"fresh name by exact session");
+        roomNames = @{@"111@chatroom": @"111@chatroom"};
+        [event(@"111@chatroom", testID++) enqueueForCurrentAccount];
+        drain();
+        NSCAssert(notificationCount == notices + 1, @"ignore ID as a native title");
+        pendingGroup(@[groupTitle(@"111@chatroom", @"通知群名", 1)]);
+        drain();
+        NSCAssert([received.lastObject containsString:@"群聊：通知群名 111@chatroom\n"], @"notification fallback");
+        roomNames = @{@"111@chatroom": @" \n "};
+        [event(@"111@chatroom", testID++) enqueueForCurrentAccount];
+        drain();
+        pendingGroup(@[]);
+        drain();
+        NSCAssert(received.count == 5 && [received.lastObject containsString:@"群聊：111@chatroom\n"],
+                  @"no cache or notification still forwards once with ID");
         [YMRevokeForward setEnabled:NO];
         puts("RevokeForwardTests passed");
     }

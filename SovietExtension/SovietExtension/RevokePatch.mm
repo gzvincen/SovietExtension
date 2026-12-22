@@ -12,6 +12,7 @@
 #import "RevokeMedia.h"
 #if defined(__x86_64__)
 #import "StickerLoader.h"
+#import "WeChatImage.h"
 #import "VoiceForward.h"
 #import "VoiceSave.h"
 #endif
@@ -4980,6 +4981,53 @@ NSString *YMVerifiedWeChatAccount(void) {
 #else
     return nil;
 #endif
+}
+
+NSString *YMWeChatGroupName(NSString *session) {
+#if defined(__x86_64__)
+    if (!NSThread.isMainThread || session.length > 128 ||
+        (![session hasSuffix:@"@chatroom"] && ![session hasSuffix:@"@im.chatroom"]) ||
+        [session rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
+        !YMVerifiedWeChatAccount().length) return nil;
+    const auto *profile = YMGetActiveProfile();
+    if (!profile || strcmp(profile->buildVersion, "270604")) return nil;
+    const uintptr_t base = YMWeChatDylibSlide;
+    static dispatch_once_t once;
+    static bool compatible = false;
+    dispatch_once(&once, ^{
+        compatible = YMWeChatCodeMatches(base + 0x437A8D0, 0x260, 0x6076b5e465c73b8fULL) &&
+                     YMWeChatCodeMatches(base + 0x4168790, 0x180, 0xbac841e82a28bcc2ULL) &&
+                     YMWeChatCodeMatches(base + 0x437A590, 0x340, 0x8e6f0c0828b1ba69ULL) &&
+                     YMWeChatCodeMatches(base + 0x497A520, 0x060, 0x4b104475d9447ff3ULL) &&
+                     YMWeChatCodeMatches(base + 0x4999420, 0x060, 0xe06958f116a5f679ULL) &&
+                     YMWeChatCodeMatches(base + 0x4968460, 0x060, 0xc13bbc098cbf9c9fULL);
+    });
+    if (!compatible) return nil;
+    // 270604 的 0x282D7D1、0x282D813 分别按原名和含备注的显示名查询同一个会话。
+    using Lookup = std::string (*)(const std::string &, bool);
+    using Label = const char *(*)();
+    auto lookup = reinterpret_cast<Lookup>(base + 0x437A8D0);
+    try {
+        const char *key = session.UTF8String;
+        if (!key || !*key) return nil;
+        const std::string room(key);
+        for (bool useRemark : {false, true}) {
+            std::string value = lookup(room, useRemark);
+            if (value.empty() || value == room || value.size() > 4096) continue;
+            // 排除本地化的群聊、微信用户和已停用账号占位文本。
+            bool placeholder = false;
+            for (uintptr_t offset : {0x497A520, 0x4999420, 0x4968460}) {
+                const char *label = reinterpret_cast<Label>(base + offset)();
+                if (label && value == label) { placeholder = true; break; }
+            }
+            if (!placeholder) return [[NSString alloc] initWithBytes:value.data() length:value.size()
+                                                            encoding:NSUTF8StringEncoding];
+        }
+    } catch (...) {
+        return nil;
+    }
+#endif
+    return nil;
 }
 
 /*

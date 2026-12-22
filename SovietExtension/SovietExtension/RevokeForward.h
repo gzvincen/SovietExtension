@@ -31,4 +31,7 @@ FOUNDATION_EXPORT BOOL YMRevokeUsesNativeForward(uint32_t type);
 // 由当前微信版本的适配层提供。无法验证账号或发送入口时返回 nil。
 FOUNDATION_EXPORT NSString * _Nullable YMVerifiedWeChatAccount(void);
 
+// 仅在已核实账号的主队列上调用。缓存中没有可用的群名时返回 nil。
+FOUNDATION_EXPORT NSString * _Nullable YMWeChatGroupName(NSString *session);
+
 NS_ASSUME_NONNULL_END

@@ -6,6 +6,7 @@
 #if defined(__x86_64__)
 static NSString *account = @"wxid_test_me";
 NSString *YMVerifiedWeChatAccount(void) { return account; }
+NSString *YMWeChatGroupName(NSString *session) { return nil; }
 
 namespace {
 struct Payload {
