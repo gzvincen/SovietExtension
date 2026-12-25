@@ -11,6 +11,7 @@
 #import "YMSwizzledHelper.h"
 #import "AutoLogin.h"
 #import "RevokeForward.h"
+#import "MainWindowCapture.h"
 
 // 运行时开/关表情抓取(定义在 RevokePatch.mm, 不需重启)。
 extern void YMEmojiSetCaptureEnabled(BOOL enabled);
@@ -18,6 +19,7 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
 @interface MenuManager ()
 // 持有"查看表情包信息源"项, 抓取关闭时置灰。
 @property (nonatomic, strong) NSMenuItem *viewEmojiSourceItem;
+@property (nonatomic, strong) YMMainWindowCapture *mainWindowCapture;
 @end
 
 @implementation MenuManager
@@ -43,6 +45,11 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
     if (action == @selector(onForwardRevoke:)) {
         menuItem.state = [YMRevokeForward enabled] ? NSControlStateValueOn : NSControlStateValueOff;
         return [YMRevokeForward available];
+    }
+    if (action == @selector(onMainWindowCapture:)) {
+        NSString *account = YMVerifiedWeChatAccount();
+        menuItem.state = [self.mainWindowCapture enabledForAccount:account] ? NSControlStateValueOn : NSControlStateValueOff;
+        return account.length > 0;
     }
     if (action == @selector(onViewEmojiSource:)) {
         // 「查看表情包信息源」只有抓取开启时才可用
@@ -81,6 +88,14 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
                                                              key:kAutoLogin
                                                           action:@selector(onAutoLogin:)];
 
+#if defined(__x86_64__)
+    self.mainWindowCapture = [[YMMainWindowCapture alloc] initWithDefaults:NSUserDefaults.standardUserDefaults];
+    NSMenuItem *captureMenu = [NSMenuItem menuItemWithTitle:@"允许主窗口截图和共享"
+                                                     action:@selector(onMainWindowCapture:)
+                                                     target:self keyEquivalent:@"" state:NO];
+    captureMenu.toolTip = @"按账号保存。开启后，其他应用截图、录屏、投屏或共享屏幕时可看到微信主窗口。";
+#endif
+
     BOOL captureOn = [[NSUserDefaults standardUserDefaults] boolForKey:kEmojiCapture];
 
     NSMenuItem *emojiCaptureMenu = [self ym_toggleMenuItemWithTitle:@"抓取表情包信息源"
@@ -117,6 +132,9 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
         exitChatroomMenu,
         useSystemWebMenu,
         autoLoginMenu,
+#if defined(__x86_64__)
+        captureMenu,
+#endif
         emojiCaptureMenu,
         viewEmojiSourceMenu,
         newWeChatMenu,
@@ -152,6 +170,28 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
 {
     [YMRevokeForward setEnabled:![YMRevokeForward enabled]];
     item.state = [YMRevokeForward enabled] ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)onMainWindowCapture:(NSMenuItem *)item
+{
+    NSString *account = YMVerifiedWeChatAccount();
+    if (!account.length) return;
+    BOOL enable = ![self.mainWindowCapture enabledForAccount:account];
+    if (enable) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"允许主窗口截图和共享？";
+        alert.informativeText = @"其他应用截图、录屏、投屏或共享屏幕时也能看到微信主窗口。仅对当前账号生效，可随时在此关闭。";
+        [alert addButtonWithTitle:@"取消"];
+        [alert addButtonWithTitle:@"允许"];
+        if (alert.runModal != NSAlertSecondButtonReturn) return;
+    }
+    if (![self.mainWindowCapture setEnabled:enable forAccount:account]) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"未能更改主窗口截图设置";
+        alert.informativeText = @"请确认登录账号并显示微信主窗口后重试。";
+        [alert runModal];
+    }
+    [self validateMenuItem:item];
 }
 
 - (void)onExitChatroom:(NSMenuItem *)item

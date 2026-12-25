@@ -135,3 +135,28 @@ Apple 对 `animationBehavior` 的说明明确指出，该属性控制 `orderFron
 主窗口从后台切到前台时透明度保持 `1.000`，356 次采样中未出现中间透明度。
 运行日志：`/tmp/wechat-4.2.0-270353-runtime.log`；采样日志：
 `/tmp/wechat-4.2.0-270353.xBUWQW/window-background.log`。
+
+## 4.2.2 / 270861 按 F1 截图时主窗口消失
+
+这个现象可以通过主窗口透明度和共享状态区分。按 ⌘⇧S 触发的显示动画会改变透明度。
+在 Snipaste 预览中缺少微信时，主窗口仍在屏幕上，透明度为 1，窗口服务器的
+`kCGWindowSharingState` 为 `kCGWindowSharingNone`。设置窗口仍是只读共享。
+
+「允许主窗口截图和共享」由 `MainWindowCapture.m` 管理。它检查当前账号和微信进程
+持有的窗口，按窗口编号读取共享状态。未登录、窗口无法唯一识别或账号未开启时，
+不会放开新的窗口。只有插件改过的窗口才需要在关闭开关时恢复。
+
+微信可能在显示主窗口之后异步修改共享状态。插件在激活、切换主窗口和解除最小化时复查，
+有账号开启选项时再用两秒定时器检查延迟变化。实机重启后观察到同一窗口从不共享恢复为
+只读共享，用时约 0.9 秒。连续三次 F1 预览期间共享状态均为只读，预览中可见主窗口。
+
+在项目根目录可用以下命令运行回归测试。测试在独立偏好域内使用空白窗口，
+覆盖登录、换号、主窗口重建、多个候选窗口、延迟重置和关闭开关后的原值恢复。
+
+```sh
+test_dir="$(mktemp -d)"
+clang -std=gnu17 -fobjc-arc -fblocks -I SovietExtension/SovietExtension \
+    -framework Cocoa -framework CoreGraphics \
+    SovietExtension/SovietExtension/MainWindowCapture.m SovietExtension/Tests/MainWindowCaptureTests.m \
+    -o "$test_dir/main-window-tests" && "$test_dir/main-window-tests"
+```
