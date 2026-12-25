@@ -4,7 +4,7 @@
 #include <stdexcept>
 
 #if defined(__x86_64__)
-using namespace VoiceMenu270604;
+using namespace VoiceMenu;
 
 namespace {
 const Bytes silk = std::make_shared<const std::string>("\x02#!SILK_V3" "sample");
@@ -109,7 +109,8 @@ int main() {
 #if defined(__x86_64__)
     @autoreleasepool {
         auto api = testLoader();
-        assert(!prepare(0));
+        for (auto layout : {&WeChatIntel::build270604, &WeChatIntel::build270861})
+            assert(!prepare(0, *layout));
         assert(!wave(api.codec, {}) && !wave(api.codec, std::make_shared<std::string>("short")));
         assert(!wave(api.codec, std::make_shared<std::string>(128, 'x')));
         assert(!wave(api.codec, std::make_shared<std::string>(2097153, 'x')));

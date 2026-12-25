@@ -34,3 +34,4 @@
 4.2.0|4.2.0|270348|Intel x86_64 anti-revoke and detailed notice runtime tested; All Windows fix verified
 4.2.0|4.2.0|270353|Intel x86_64 anti-revoke and detailed notice runtime tested; All Windows restore verified
 4.2.1|4.2.1|270604|Intel x86_64 anti-revoke and direct text, photo and sticker forwarding tested, All Windows hook loaded
+4.2.2|4.2.2|270861|Intel x86_64 anti-revoke, detailed notice, self forwarding, group name and media support

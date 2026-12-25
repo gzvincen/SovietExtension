@@ -12,7 +12,7 @@
 #import "RevokeMedia.h"
 #if defined(__x86_64__)
 #import "StickerLoader.h"
-#import "WeChatImage.h"
+#import "WeChatIntel.h"
 #import "VoiceForward.h"
 #import "VoiceSave.h"
 #endif
@@ -116,7 +116,7 @@ typedef struct {
 } YMMessageWrapLayout;
 
 // x86_64 的撤回原消息查询调用点及返回对象布局会随微信版本漂移。
-// 防撤回只依赖前三项；后四项仅用于可选的详细灰条提示。
+// 前三项用于保留原消息。另列灰条字段和可选的查询目标地址，以检查版本匹配。
 typedef struct {
     size_t svrIdOffset;
     size_t sessionOffset;
@@ -126,11 +126,14 @@ typedef struct {
     size_t originCreateTimeMsOffset;
     size_t originCreateTimeSecOffset;
     size_t originContentOffset;
+    uintptr_t lookupVA;
 } YMRevokeX86CallsiteLayout;
 
 typedef struct {
     const char *imageUUID;
-    uintptr_t accountServiceVA;
+#if defined(__x86_64__)
+    const WeChatIntel::Layout *intel;
+#endif
     uintptr_t notificationReplyVA;
     size_t replacementOffset;
     size_t memberOffset;
@@ -890,6 +893,7 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
             .originCreateTimeMsOffset = 0xE8,
             .originCreateTimeSecOffset = 0xFC,
             .originContentOffset = 0x118,
+            .lookupVA = 0x2D8B970,
         },
         .layout = {
             .messageWrapSize = 0x260,
@@ -899,8 +903,47 @@ static const YMWeChatAdaptProfile YMAdaptProfiles[] = {
         .hookMode = YMRevokeHookModeX86Callsite,
         .forward = {
             .imageUUID = "4C4C4411-5555-3144-A1CF-F7C450C96BBE",
-            .accountServiceVA = 0x42C4370,
+            .intel = &WeChatIntel::build270604,
             .notificationReplyVA = 0x1CC1A20,
+            .replacementOffset = 0x1D0,
+            .memberOffset = 0x48,
+        },
+    },
+    {
+        .displayName = "Mac WeChat 4.2.2 x86_64 / 270861",
+        .bundleID = "com.tencent.xinWeChat",
+        .shortVersion = "4.2.2",
+        .buildVersion = "270861",
+        // 撤回处理函数 0x37b2eb0 查询原消息，lookup 为 0x3411110。
+        .hookPointerVA = 0x37B361A,
+        .insertPaySysMsgToSessionVA = 0x48AD180,
+        .showMainWindowVA = 0x14CBEB0,
+        .windowVisibility = {
+            .stackSize = 0x308,
+            .orderOutOffset = 0xCA5,
+            .disableAnimationOffset = 0xE28,
+            .fingerprint = &YMWindowFingerprint270604,
+        },
+        .revokeX86Callsite = {
+            .svrIdOffset = 0x1C8,
+            .sessionOffset = 0x1E8,
+            .resultHasValueOffset = 0x268,
+            .originTypeOffset = 0xF0,
+            .originCreateTimeMsOffset = 0xE8,
+            .originCreateTimeSecOffset = 0xFC,
+            .originContentOffset = 0x118,
+            .lookupVA = 0x3411110,
+        },
+        .layout = {
+            .messageWrapSize = 0x268,
+            .remoteUserOrSessionOffset = 0x18,
+            .selfUserOffset = 0x30,
+        },
+        .hookMode = YMRevokeHookModeX86Callsite,
+        .forward = {
+            .imageUUID = "4C4C4434-5555-3144-A134-9A2175F26E76",
+            .intel = &WeChatIntel::build270861,
+            .notificationReplyVA = 0x21E60E0,
             .replacementOffset = 0x1D0,
             .memberOffset = 0x48,
         },
@@ -4796,7 +4839,8 @@ static BOOL YMForwardImageMatches(const YMRevokeForwardLayout &layout) {
                 uuid_command uuid;
                 if (!YMSafeReadMemory(cursor, &uuid, sizeof(uuid))) return;
                 NSUUID *actual = [[NSUUID alloc] initWithUUIDBytes:uuid.uuid];
-                matches = [actual.UUIDString isEqualToString:@(layout.imageUUID)];
+                matches = [actual.UUIDString isEqualToString:@(layout.imageUUID)] &&
+                      layout.intel && WeChatIntel::matches(base, {layout.intel->account});
                 return;
             }
             cursor += command.cmdsize;
@@ -4805,13 +4849,12 @@ static BOOL YMForwardImageMatches(const YMRevokeForwardLayout &layout) {
     return matches;
 }
 
-// 4.2.1 Intel 270604。Qt XMenu 的消息菜单按类型分别安装。
-namespace ChatMenu270604 {
+// Qt XMenu 的消息菜单按类型分别安装，先核对版本和 UUID。
+namespace ChatMenu {
 using Populate = void (*)(void *, void *, void *);
 using Action = std::function<void()>;
 using AddAction = void *(*)(void *, const void *, const Action &, const void *);
-constexpr uintptr_t addVA = 0x1F52470, styleVA = 0x8510930;
-constexpr uintptr_t stickerVA = 0x65BDD0, voiceVA = 0x716400;
+static const WeChatIntel::Layout *image;
 
 // 等价于 Qt 5 的 QStringLiteral。静态 QArrayData 的引用计数为 -1，菜单可持有副本。
 template<size_t N>
@@ -4826,7 +4869,7 @@ static_assert(offsetof(Title<9>, text) == 24 && sizeof(Action) == 48);
 
 static void addAction(void *menu, const void *title, const Action &action) {
     const uintptr_t base = YMWeChatDylibSlide;
-    reinterpret_cast<AddAction>(base + addVA)(menu, &title, action, reinterpret_cast<const void *>(base + styleVA));
+    image->addAction.at<AddAction>(base)(menu, &title, action, reinterpret_cast<const void *>(base + image->style));
 }
 
 static bool matches(uintptr_t item, void *menu, uint32_t expectedType) {
@@ -4834,11 +4877,11 @@ static bool matches(uintptr_t item, void *menu, uint32_t expectedType) {
     uint32_t type;
     return NSThread.isMainThread && YMSafeReadUInt32(item + 0x128, &type) && type == expectedType &&
            YMSafeReadPointer(reinterpret_cast<uintptr_t>(menu), &menuClass) &&
-           menuClass == YMWeChatDylibSlide + 0x7FC80C0;
+           menuClass == YMWeChatDylibSlide + image->menuTable;
 }
 
-static StickerMenu270604::Loader loader;
-static VoiceMenu270604::Picker voicePicker;
+static StickerMenu::Loader loader;
+static VoiceMenu::Picker voicePicker;
 
 static bool collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintptr_t expectedClass,
                     uintptr_t cdnOffset, uintptr_t alternateOffset) {
@@ -4852,9 +4895,9 @@ static bool collect(NSMutableArray<NSString *> *sources, uintptr_t field, uintpt
 }
 
 static void populateSticker(void *model, void *context, void *menu) {
-    using namespace StickerMenu270604;
+    using namespace StickerMenu;
     const uintptr_t base = YMWeChatDylibSlide;
-    reinterpret_cast<Populate>(base + stickerVA)(model, context, menu);
+    image->stickerMenu.at<Populate>(base)(model, context, menu);
     @autoreleasepool {
         uintptr_t item = reinterpret_cast<uintptr_t>(model);
         if (!matches(item, menu, 47)) {
@@ -4863,10 +4906,10 @@ static void populateSticker(void *model, void *context, void *menu) {
         }
         // 菜单只弱引用这条消息的表情信息，绝不保留聊天视图指针。
         NSMutableArray *urls = [NSMutableArray array];
-        collect(urls, item + 0x338, base + 0x811CB70, 0x1E0, 0x250);
+        collect(urls, item + 0x338, base + image->stickerInfoTable, 0x1E0, 0x250);
         std::weak_ptr<void> selected;
-        if (loader.root && collect(urls, item + 0x4E0, base + 0x81178C8, 0xA0, 0xB8))
-            selected = *reinterpret_cast<const Object *>(item + 0x4E0);
+        if (loader.root && collect(urls, item + image->stickerDataOffset, base + image->stickerDataTable, 0xA0, 0xB8))
+            selected = *reinterpret_cast<const Object *>(item + image->stickerDataOffset);
         NSArray *snapshot = urls.copy;
         static constexpr Title title(u"保存表情到本地…");
         addAction(menu, &title, [selected, snapshot] {
@@ -4876,16 +4919,16 @@ static void populateSticker(void *model, void *context, void *menu) {
 }
 
 static void populateVoice(void *model, void *context, void *menu) {
-    using namespace VoiceMenu270604;
+    using namespace VoiceMenu;
     const uintptr_t base = YMWeChatDylibSlide;
-    reinterpret_cast<Populate>(base + voiceVA)(model, context, menu);
+    image->voiceMenu.at<Populate>(base)(model, context, menu);
     @autoreleasepool {
         uintptr_t item = reinterpret_cast<uintptr_t>(model), self, owner, table;
         // 核实 enable_shared_from_this 的别名指针。菜单关闭或消息释放后不再访问裸指针。
         if (!matches(item, menu, 34) ||
             !YMSafeReadPointer(item + 0x20, &self) || self != item ||
             !YMSafeReadPointer(item + 0x28, &owner) || !YMSafeReadPointer(owner, &table) ||
-            table != base + 0x7E75C68) {
+            table != base + image->voiceOwnerTable) {
             YMLog(@"[VoiceSave] unexpected menu or item");
             return;
         }
@@ -4925,24 +4968,25 @@ static void installSlot(uintptr_t slot, Populate populate, uintptr_t original, c
 static void install() {
     const auto *profile = YMGetActiveProfile();
     const uintptr_t base = YMWeChatDylibSlide;
-    if (!base || !profile || strcmp(profile->buildVersion, "270604") ||
+    if (!base || !profile || !profile->forward.intel ||
         !profile->forward.imageUUID || !YMForwardImageMatches(profile->forward)) return;
+    const auto &layout = *profile->forward.intel;
     uintptr_t style;
-    if (!YMWeChatCodeMatches(base + addVA, 0x1B0, 0x712fdabe75063dfcULL) ||
-        !YMSafeReadPointer(base + 0x7FC2FD8, &style) || style != base + styleVA) {
+    if (!WeChatIntel::matches(base, {layout.addAction}) ||
+        !YMSafeReadPointer(base + layout.styleSlot, &style) || style != base + layout.style) {
         YMLog(@"[ChatMenu] incompatible menu layout");
         return;
     }
-    if (YMWeChatCodeMatches(base + stickerVA, 0x570, 0xae0a87136c1ba221ULL)) {
-        loader = StickerMenu270604::loaderForImage(base);
+    image = &layout;
+    if (WeChatIntel::matches(base, {layout.stickerMenu})) {
+        loader = StickerMenu::loaderForImage(base, layout);
         if (!loader.root) YMLog(@"[StickerSave] native loader unavailable");
-        installSlot(base + 0x7E814E8 + 0x1C8, populateSticker, base + stickerVA, "StickerSave");
+        installSlot(base + layout.stickerTable + 0x1C8, populateSticker, base + layout.stickerMenu.va, "StickerSave");
     }
-    if (YMWeChatCodeMatches(base + voiceVA, 0x10, 0x23e2ef430aab7803ULL) &&
-        YMWeChatCodeMatches(base + 0x716130, 0x2D0, 0x55b89efae7a042f2ULL) &&
-        VoiceMenu270604::prepare(base)) {
-        voicePicker = VoiceMenu270604::pickerForImage(base);
-        installSlot(base + 0x7E90C00 + 0x1C8, populateVoice, base + voiceVA, "VoiceSave");
+    if (WeChatIntel::matches(base, {layout.voiceMenu, layout.voicePopulate}) &&
+        VoiceMenu::prepare(base, layout)) {
+        voicePicker = VoiceMenu::pickerForImage(base, layout);
+        installSlot(base + layout.voiceTable + 0x1C8, populateVoice, base + layout.voiceMenu.va, "VoiceSave");
     } else {
         YMLog(@"[VoiceSave] incompatible layout");
     }
@@ -4953,7 +4997,7 @@ static void install() {
 NSString *YMVerifiedWeChatAccount(void) {
 #if defined(__x86_64__)
     const YMWeChatAdaptProfile *profile = YMGetActiveProfile();
-    if (!profile || !YMHasPatchedAntiRevoke || !YMWeChatDylibSlide ||
+    if (!profile || !profile->forward.intel || !YMHasPatchedAntiRevoke || !YMWeChatDylibSlide ||
         !profile->forward.imageUUID || !YMForwardImageMatches(profile->forward)) return nil;
 
     SEL reply = NSSelectorFromString(@"userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:");
@@ -4965,7 +5009,7 @@ NSString *YMVerifiedWeChatAccount(void) {
     // 账号只从微信当前服务读取，不接受从消息正文或会话中指定收件人。
     using GetService = uintptr_t (*)(void);
     using GetUsername = uintptr_t (*)(uintptr_t);
-    auto getService = (GetService)YMRuntimePointer(profile->forward.accountServiceVA);
+    auto getService = profile->forward.intel->account.at<GetService>(YMWeChatDylibSlide);
     if (!getService) return nil;
     uintptr_t service = getService();
     uintptr_t table = 0, getUsername = 0;
@@ -4990,23 +5034,20 @@ NSString *YMWeChatGroupName(NSString *session) {
         [session rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound ||
         !YMVerifiedWeChatAccount().length) return nil;
     const auto *profile = YMGetActiveProfile();
-    if (!profile || strcmp(profile->buildVersion, "270604")) return nil;
+    if (!profile || !profile->forward.intel) return nil;
+    const auto &layout = *profile->forward.intel;
     const uintptr_t base = YMWeChatDylibSlide;
     static dispatch_once_t once;
     static bool compatible = false;
     dispatch_once(&once, ^{
-        compatible = YMWeChatCodeMatches(base + 0x437A8D0, 0x260, 0x6076b5e465c73b8fULL) &&
-                     YMWeChatCodeMatches(base + 0x4168790, 0x180, 0xbac841e82a28bcc2ULL) &&
-                     YMWeChatCodeMatches(base + 0x437A590, 0x340, 0x8e6f0c0828b1ba69ULL) &&
-                     YMWeChatCodeMatches(base + 0x497A520, 0x060, 0x4b104475d9447ff3ULL) &&
-                     YMWeChatCodeMatches(base + 0x4999420, 0x060, 0xe06958f116a5f679ULL) &&
-                     YMWeChatCodeMatches(base + 0x4968460, 0x060, 0xc13bbc098cbf9c9fULL);
+        compatible = WeChatIntel::matches(base, {layout.groupName, layout.contact, layout.displayName,
+                                                  layout.unnamedRoom, layout.unknownUser, layout.disabledAccount});
     });
     if (!compatible) return nil;
-    // 270604 的 0x282D7D1、0x282D813 分别按原名和含备注的显示名查询同一个会话。
+    // 同一会话先查询原名，再尝试含备注的显示名。
     using Lookup = std::string (*)(const std::string &, bool);
     using Label = const char *(*)();
-    auto lookup = reinterpret_cast<Lookup>(base + 0x437A8D0);
+    auto lookup = layout.groupName.at<Lookup>(base);
     try {
         const char *key = session.UTF8String;
         if (!key || !*key) return nil;
@@ -5016,8 +5057,8 @@ NSString *YMWeChatGroupName(NSString *session) {
             if (value.empty() || value == room || value.size() > 4096) continue;
             // 排除本地化的群聊、微信用户和已停用账号占位文本。
             bool placeholder = false;
-            for (uintptr_t offset : {0x497A520, 0x4999420, 0x4968460}) {
-                const char *label = reinterpret_cast<Label>(base + offset)();
+            for (auto entry : {layout.unnamedRoom, layout.unknownUser, layout.disabledAccount}) {
+                const char *label = entry.at<Label>(base)();
                 if (label && value == label) { placeholder = true; break; }
             }
             if (!placeholder) return [[NSString alloc] initWithBytes:value.data() length:value.size()
@@ -5123,8 +5164,9 @@ static void YMRevokeX86CaptureFromCoReplace(uintptr_t outWrap,
             event.sentAt = (originCreateTimeSec || originCreateTimeMs)
                 ? YMFormatTimestamp(originCreateTimeSec, originCreateTimeMs) : @"";
             event.interceptedAt = YMFormatTimestamp(0, 0);
-            if (YMRevokeUsesNativeForward(originType) && !strcmp(profile->buildVersion, "270604")) {
-                event.submitMedia = YMPrepareRevokeMedia270604(YMWeChatDylibSlide, outWrap, originType);
+            if (YMRevokeUsesNativeForward(originType) && profile->forward.intel) {
+                event.submitMedia = YMPrepareRevokeMedia(YMWeChatDylibSlide, outWrap, originType,
+                                                         *profile->forward.intel);
             }
             [event enqueueForCurrentAccount];
         } @catch (NSException *exception) {
@@ -5221,7 +5263,12 @@ static BOOL YMPatchRevokeX86Callsite(uintptr_t slide,
               (unsigned long)callAddr);
         return NO;
     }
-    YMRevokeX86RealLookupAddr = callAddr + 5 + (intptr_t)oldRel;
+    uintptr_t target = callAddr + 5 + (intptr_t)oldRel;
+    if (profile->revokeX86Callsite.lookupVA && target != slide + profile->revokeX86Callsite.lookupVA) {
+        YMLog(@"[X86Callsite] unexpected message lookup target");
+        return NO;
+    }
+    YMRevokeX86RealLookupAddr = target;
 
     intptr_t newRel = (intptr_t)&YMRevokeX86LookupWrapper - (intptr_t)(callAddr + 5);
     if (newRel > INT32_MAX || newRel < INT32_MIN) {
@@ -6722,7 +6769,7 @@ static void YMInstallAssistantMenu(void) {
                    dispatch_get_main_queue(), ^{
         [[MenuManager shareInstance] initAssistantMenuItems];
 #if defined(__x86_64__)
-        ChatMenu270604::install();
+        ChatMenu::install();
 #endif
     });
 }

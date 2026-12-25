@@ -3,7 +3,7 @@
 #include <cassert>
 #include <stdexcept>
 
-using namespace StickerMenu270604;
+using namespace StickerMenu;
 static unsigned calls;
 static NSData *saved;
 

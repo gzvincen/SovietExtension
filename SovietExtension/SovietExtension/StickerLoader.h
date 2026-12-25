@@ -1,6 +1,6 @@
 #pragma once
 #import "StickerSave.h"
-#import "WeChatImage.h"
+#import "WeChatIntel.h"
 #import <ImageIO/ImageIO.h>
 #include <functional>
 #include <algorithm>
@@ -8,9 +8,9 @@
 #include <memory>
 #include <string>
 
-// 仅用于 270604 的 Intel 切片。和聊天视图一样向表情服务提交异步加载请求。
+// 仅用于已核对过的 Intel 切片。和聊天视图一样向表情服务提交异步加载请求。
 // 同步的文件接口会等待协程，不能在 GCD 队列或主线程直接调用。
-namespace StickerMenu270604 {
+namespace StickerMenu {
 using Object = std::shared_ptr<void>;
 using Bytes = std::shared_ptr<const std::string>;
 using Callback = std::function<void(const Bytes &)>;
@@ -81,26 +81,23 @@ struct Loader {
     WxgfCodec codec;
 };
 
-static inline Loader loaderForImage(uintptr_t base) {
-    if (!YMWeChatCodeMatches(base + 0x42C4370, 0x10, 0x62fd98eee5121604ULL) ||
-        !YMWeChatCodeMatches(base + 0x41F9F10, 0x600, 0x525b55077a3824b7ULL) ||
-        !YMWeChatCodeMatches(base + 0x3AD66D0, 0x140, 0xbbb4580f12431e0fULL) ||
-        !YMWeChatCodeMatches(base + 0x3B0D8A0, 0x400, 0xf87b6c3779dd1b99ULL) ||
-        !YMWeChatCodeMatches(base + 0x3B0E000, 0xA50, 0xfd888a6d68096e42ULL) ||
-        !YMWeChatCodeMatches(base + 0x26C40, 0x20, 0x26a9b3489332c803ULL)) return {};
+static inline Loader loaderForImage(uintptr_t base, const WeChatIntel::Layout &layout) {
+    if (!WeChatIntel::matches(base, {layout.account, layout.service, layout.stickerCreate,
+                                    layout.stickerStart, layout.stickerCallback, layout.stickerRelease})) return {};
     WxgfCodec codec = {};
-    if (YMWeChatCodeMatches(base + 0x4752C30, 0x1F0, 0x44356e96ee031374ULL) &&
-        YMWeChatCodeMatches(base + 0x6E77E9E, 0x36, 0x29499f9533192dcdULL)) {
-        codec.inspect = reinterpret_cast<decltype(codec.inspect)>(base + 0x6E77EB0);
-        codec.convert = reinterpret_cast<decltype(codec.convert)>(base + 0x6E77ECE);
+    if (WeChatIntel::matches(base, {layout.wxgf, layout.wxgfStubs})) {
+        // 两版在这段连续的 x86_64 导入桩中使用相同的第 4 和第 9 个入口。
+        const auto stubs = base + layout.wxgfStubs.va;
+        codec.inspect = reinterpret_cast<decltype(codec.inspect)>(stubs + 0x12);
+        codec.convert = reinterpret_cast<decltype(codec.convert)>(stubs + 0x30);
     }
     return {
-        reinterpret_cast<decltype(Loader::root)>(base + 0x42C4370),
-        reinterpret_cast<decltype(Loader::service)>(base + 0x41F9F10),
-        base + 0x7E6A858,
-        reinterpret_cast<decltype(Loader::create)>(base + 0x3AD66D0),
-        reinterpret_cast<decltype(Loader::start)>(base + 0x3B0D8A0),
-        reinterpret_cast<decltype(Loader::release)>(base + 0x26C40),
+        layout.account.at<decltype(Loader::root)>(base),
+        layout.service.at<decltype(Loader::service)>(base),
+        base + layout.stickerDescriptor,
+        layout.stickerCreate.at<decltype(Loader::create)>(base),
+        layout.stickerStart.at<decltype(Loader::start)>(base),
+        layout.stickerRelease.at<decltype(Loader::release)>(base),
         codec,
     };
 }
@@ -108,7 +105,7 @@ static inline Loader loaderForImage(uintptr_t base) {
 static inline bool submit(const Loader &api, const Object &info, Finish finish) {
     if (!api.root || !info || !NSThread.isMainThread) return false;
     try {
-        // 与 0x65A0C7 的初始化顺序一致，确保所有服务对象在提交前保持有效。
+        // 与聊天视图的初始化顺序一致，确保所有服务对象在提交前保持有效。
         auto account = YMWeChatChild(api.root(), 0x68);
         auto services = YMWeChatChild(account.get(), 0x30);
         if (!services) return false;

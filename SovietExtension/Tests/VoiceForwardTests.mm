@@ -3,7 +3,7 @@
 #include <cassert>
 #include <thread>
 
-using namespace VoiceMenu270604;
+using namespace VoiceMenu;
 
 namespace {
 struct Item {
@@ -30,7 +30,8 @@ void show(void *model, Picker::Context context, bool mode) {
 
 int main() {
     @autoreleasepool {
-        assert(!pickerForImage(0).show);
+        for (auto layout : {&WeChatIntel::build270604, &WeChatIntel::build270861})
+            assert(!pickerForImage(0, *layout).show);
         table[0x1E8/8] = reinterpret_cast<uintptr_t>(&show);
         Picker api = {
             reinterpret_cast<uintptr_t>(table),

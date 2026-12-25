@@ -34,9 +34,12 @@ const MediaAPI fake = {
     },
     [](Snapshot *out, const void *source) {
         snapshots++;
+        static_assert(sizeof(Snapshot) >= 0x330 && alignof(Snapshot) >= 16);
+        out->bytes[0x32F] = 0x5A;
         memcpy(out->bytes, source, sizeof(Payload));
     },
     [](void *destination, const Snapshot *copy) {
+        assert(copy->bytes[0x32F] == 0x5A);
         if (failCopy) throw std::runtime_error("copy");
         memcpy(destination, copy->bytes, sizeof(Payload));
     },

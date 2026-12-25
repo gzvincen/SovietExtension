@@ -8,7 +8,7 @@
 #include <functional>
 #include <string>
 
-namespace VoiceMenu270604 {
+namespace VoiceMenu {
 using Object = std::shared_ptr<void>;
 using Bytes = std::shared_ptr<const std::string>;
 using Next = std::function<void(const Bytes &)>;
@@ -16,7 +16,7 @@ using Error = std::function<void(const std::exception_ptr &)>;
 using Completed = std::function<void()>;
 using Decode = std::string (*)(const void *, size_t);
 
-// 270604 的异步语音读取接口。任务复制消息，订阅会在微信自己的调度器上取数据。
+// 微信异步语音读取接口。任务复制消息，订阅会在微信自己的调度器上取数据。
 struct Observer;
 struct Task {
     std::function<void(Observer &)> action;
@@ -48,33 +48,25 @@ struct Loader {
     Codec codec;
 };
 static Loader loader;
+static uintptr_t cachedVoiceOffset;
 
-bool prepare(uintptr_t base) {
-    if (!base ||
-        !YMWeChatCodeMatches(base + 0x5E0E30,  0x0F0, 0xc56424571288a146ULL) ||
-        !YMWeChatCodeMatches(base + 0x714160,  0x1B0, 0x13102c41cb99eccbULL) ||
-        !YMWeChatCodeMatches(base + 0x718E40,  0xD50, 0xaadde9081ee713b9ULL) ||
-        !YMWeChatCodeMatches(base + 0x719B90,  0x1A0, 0xf2d54b1199ddbd9aULL) ||
-        !YMWeChatCodeMatches(base + 0x42C4370, 0x010, 0x62fd98eee5121604ULL) ||
-        !YMWeChatCodeMatches(base + 0x41F9F10, 0x600, 0x525b55077a3824b7ULL) ||
-        !YMWeChatCodeMatches(base + 0x3D17F10, 0x120, 0xc7b79bb5d3eaed42ULL) ||
-        !YMWeChatCodeMatches(base + 0x3D686F0, 0x4E0, 0xec6775f5f8185988ULL) ||
-        !YMWeChatCodeMatches(base + 0xE7800,   0x290, 0x11793c03f385d723ULL) ||
-        !YMWeChatCodeMatches(base + 0xE8C40,   0x810, 0x4b5eaace0d829d94ULL) ||
-        !YMWeChatCodeMatches(base + 0x3CF6600, 0x850, 0xb9954f5450723921ULL) ||
-        !YMWeChatCodeMatches(base + 0x32241E0, 0x050, 0x1a33298b91f0d5f9ULL) ||
-        !YMWeChatCodeMatches(base + 0x42DB140, 0x1E0, 0x1a8ffa7ef9d75f17ULL) ||
-        !YMWeChatCodeMatches(base + 0x42DAD80, 0x1E0, 0x84cc0499c465aca8ULL)) return false;
+bool prepare(uintptr_t base, const WeChatIntel::Layout &layout) {
+    if (!WeChatIntel::matches(base, {layout.voiceOwner, layout.voiceModel, layout.voicePlayer,
+                                    layout.voiceCached, layout.account, layout.service,
+                                    layout.voiceLoad, layout.voiceTask, layout.voiceSubscribe,
+                                    layout.voiceObserver, layout.voiceDecode, layout.opusRate,
+                                    layout.opus, layout.silk})) return false;
     loader = {
-        reinterpret_cast<decltype(Loader::root)>(base + 0x42C4370),
-        reinterpret_cast<decltype(Loader::service)>(base + 0x41F9F10),
-        base + 0x7E56708,
-        reinterpret_cast<decltype(Loader::load)>(base + 0x3D17F10),
-        reinterpret_cast<decltype(Loader::subscribe)>(base + 0xE7800),
-        {reinterpret_cast<decltype(Codec::opusRate)>(base + 0x32241E0),
-         reinterpret_cast<Decode>(base + 0x42DB140),
-         reinterpret_cast<Decode>(base + 0x42DAD80)},
+        layout.account.at<decltype(Loader::root)>(base),
+        layout.service.at<decltype(Loader::service)>(base),
+        base + layout.voiceDescriptor,
+        layout.voiceLoad.at<decltype(Loader::load)>(base),
+        layout.voiceSubscribe.at<decltype(Loader::subscribe)>(base),
+        {layout.opusRate.at<decltype(Codec::opusRate)>(base),
+         layout.opus.at<Decode>(base),
+         layout.silk.at<Decode>(base)},
     };
+    cachedVoiceOffset = layout.cachedVoiceOffset;
     return true;
 }
 
@@ -229,9 +221,9 @@ void exportVoice(const std::weak_ptr<void> &selected, Destination destination) {
         dispatch_async(dispatch_get_main_queue(), ^{ showError(@"这条消息已关闭，请重新打开后再试。"); });
         return;
     }
-    // 菜单收到的是控制器 +0x10，消息和已缓存语音分别位于控制器 +0x130、+0x598。
+    // 菜单收到的是控制器 +0x10，消息位于模型 +0x120，缓存偏移由版本决定。
     auto model = static_cast<const uint8_t *>(item.get());
-    auto &cached = *reinterpret_cast<const Bytes *>(model + 0x588);
+    auto &cached = *reinterpret_cast<const Bytes *>(model + cachedVoiceOffset);
     NSPasteboard *board = destination == Destination::Clipboard ? NSPasteboard.generalPasteboard : nil;
     NSInteger change = board.changeCount;
     load(loader, model + 0x120, cached, ^(NSData *data) {

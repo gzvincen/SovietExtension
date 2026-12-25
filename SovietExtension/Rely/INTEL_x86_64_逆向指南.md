@@ -405,7 +405,7 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 ### 4.2.1 / 270604 右键保存自定义表情
 
 聊天区的右键菜单由 Qt `XMenu` 构建，AppKit 的 `NSMenu` 拿不到消息对象。
-`ChatMenu270604::populateSticker` 只接入独立表情控制器的菜单构建方法。先执行原方法，然后追加
+`ChatMenu::populateSticker` 只接入独立表情控制器的菜单构建方法。先执行原方法，然后追加
 「保存表情到本地…」。安装前验证版本、切片 UUID、方法指纹、默认样式与原虚表槽。
 
 | 270604 Intel 位置 | 用途 |
@@ -462,7 +462,7 @@ WXGF 测试样本，输出 GIF 的帧时长依次为 80、100、160、240 毫秒
 
 ### 4.2.1 / 270604 右键导出语音
 
-`ChatMenu270604::populateVoice` 在原生菜单中加入「保存语音到本地…」和「复制语音文件」。
+`ChatMenu::populateVoice` 在原生菜单中加入「保存语音到本地…」和「复制语音文件」。
 语音和表情分别检查控制器和加载接口的指纹。菜单仅持有所选语音模型的弱引用。
 点击后复用微信播放器的数据源，不调用播放、转文字或消息发送入口。
 
@@ -520,6 +520,70 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 
 实机右键语音后已打开微信的 Send To 对话框，初始没有勾选联系人，发送按钮禁用。
 取消后可再次打开，微信进程保持不变。没有向其他账号发送测试消息，尚未验证接收和播放。
+
+## 4.2.2 / 270861 防撤回适配（2026-12-25）
+
+本节的地址均为 `wechat.dylib` 的 x86_64 静态地址。对应的切片 UUID 为
+`4C4C4434-5555-3144-A134-9A2175F26E76`。
+
+| 文件 | SHA-256 |
+| --- | --- |
+| universal | `7d4b2651828eaa3334ab6d59bb81034c99533e51efb32fedc7bdf5b2ebfb8286` |
+| x86_64 | `48b1da75ff2b1476ef0288cc4f9f457cbec412132f530eaaffb96f39f3ed7ebb` |
+
+### 原消息与灰条
+
+撤回函数 `0x37B2EB0` 在 `0x37B361A` 调用原消息查询 `0x3411110`。调用前的参数准备指令
+在切片中唯一匹配。结合 `0x510CC50` 的解析逻辑，核对上下文内的 svrId、replacemsg、
+session 仍分别位于 `+0x1C8`、`+0x1D0`、`+0x1E8`。安装前还会从 call 指令重新计算目标地址，
+与当前版本的 `lookupVA` 比对。
+
+结果缓冲区从 `rbp-0x940` 开始，调用方在 `0x37B36AF` 检查 `[rbp-0x6D8]`，两者相差
+`0x268`。查询函数的成功和失败分支分别在 `0x34114A4` 和 `0x34115DA` 写入该标志。
+270604 的 `+0x260` 在新版中仍属于 MessageWrap 对象，不能清零。
+
+通过 `0x7F37740` 的 sysmsg CDATA 模板和类型 10000 定位灰条入口 `0x48AD180`。
+类型设置指令 `0x50AC701` 和构造时的字段写入确认类型 `+0xF0`、毫秒 `+0xE8`、
+秒 `+0xFC`、正文 `+0x118`。收发双方和群成员字段分别为 `+0x18`、`+0x30`、`+0x48`。
+
+### 本人转发与群名
+
+`WeChatIntel.h` 分别保留 270604 和 270861 的地址、指令指纹和偏移。
+按版本选择表后，先核对切片 UUID 和账号服务，再按功能校验入口。
+当前账号取自 `0x4AFD550` 返回的服务及其虚表 `+0x28`。
+`MMNotificationService` 的回复方法 `0x21E60E0` 读取 chatname 和 userText。
+群名查询函数为 `0x4BB8F50`，参照 `0x2EA3F51` 和 `0x2EA3F93` 先查原名，再尝试含备注的名称。
+未命中时保留同一会话的通知标题回退逻辑。
+
+转发快照构造函数 `0x50B0C00` 在 `0x50B0C17` 指定的写入长度从 `0x310` 增至 `0x330`。
+两版共享按较大值分配、16 字节对齐的缓冲区，各自使用微信的构造、赋值和析构函数。
+新版对象在 `0xA19D80` 创建，`0x5128630` 赋值到对象 `+0xE8`，`0x5129820` 析构快照。
+校验类型 `+0xF0`、子类型 `+0xF4` 后，主线程再次确认当前账号和开关，
+只向空的收件人字段 `+0x90` 写入该账号。提交和订阅分别为 `0x450FAE0` 和 `0x1D4A8C0`。
+
+### 菜单与验证
+
+表情、语音菜单均使用各自虚表的 `+0x1C8` 槽位。表情虚表 `0x8A55DD0` 指向
+`0x705F10`，表情数据偏移为 `+0x500`。语音虚表 `0x8A65948` 指向 `0x7BF6A0`，
+语音缓存偏移为 `+0x5A8`，`+0x1E8` 的转发选择窗口入口为 `0x677B60`。
+
+All Windows 窗口恢复入口为 `0x14CBEB0`，栈大小仍是 `0x308`。
+`orderOut:` 和 `setAnimationBehavior:` 的参数准备指令分别移至 `+0xCA5` 和 `+0xE28`。
+三处指纹均匹配，运行日志确认已进入关闭隐藏动画的批量恢复路径。
+
+在项目根目录执行以下命令，只读检查本版原消息查询、有效标志、45 处指纹、菜单槽位和快照大小。
+
+```sh
+test_dir="$(mktemp -d)"
+lipo /Applications/WeChat.app/Contents/Resources/wechat.dylib -thin x86_64 -output "$test_dir/wx"
+clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include/c++/v1" \
+    -fobjc-arc -fblocks -I SovietExtension/SovietExtension -framework Foundation \
+    SovietExtension/Tests/WeChatIntelTests.mm -o "$test_dir/image-tests" &&
+    "$test_dir/image-tests" "$test_dir/wx"
+```
+
+安装后已核对主程序与插件签名，主程序沙盒权限与原版相同。真实群聊文字和表情撤回均
+触发 `+0x268` 标志清除和详细灰条插入，两次本人说明均包含群名，表情转发任务已被微信接受。
 
 ## 需要逆向填入的字段
 

@@ -10,11 +10,12 @@
 #include <vector>
 
 namespace {
-// 仅适用 Intel 270604。消息快照和实际发件对象均由微信构造、复制和释放。
+// Intel 270604 和 270861。消息快照和实际发件对象均由微信构造、复制和释放。
 // 下面的 C++ 类型描述客户端的 libc++ ABI，不能将原始 MessageWrap 按字节复制。
 using Message = std::shared_ptr<void>;
 using Batch = std::vector<Message>;
-struct alignas(16) Snapshot { unsigned char bytes[0x310]; };
+// 只为微信的构造函数提供空间。270604 使用 0x310 字节，270861 使用 0x330 字节。
+struct alignas(16) Snapshot { unsigned char bytes[0x330]; };
 struct Observer;
 struct Task {
     std::function<void(Observer &)> action;
@@ -43,26 +44,22 @@ struct MediaAPI {
     Subscription (*subscribe)(Task *, const Observer *);
 };
 
-static const MediaAPI *apiForImage(uintptr_t base) {
+static const MediaAPI *apiForImage(uintptr_t base, const WeChatIntel::Layout &layout) {
     if (!base) return nullptr;
     static MediaAPI api = {};
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        if (!YMWeChatCodeMatches(base + 0x8D9460,  0x160, 0x5d0137d222806f7aULL) ||
-            !YMWeChatCodeMatches(base + 0x4835980, 0xF90, 0xe5d462c07d026a7fULL) ||
-            !YMWeChatCodeMatches(base + 0x48ABFE0, 0xBA0, 0xfaaf10e019f6febeULL) ||
-            !YMWeChatCodeMatches(base + 0x48AD1B0, 0x010, 0xee488723618245e2ULL) ||
-            !YMWeChatCodeMatches(base + 0x3D100D0, 0x2A0, 0x8a27fc8e59edcaedULL) ||
-            !YMWeChatCodeMatches(base + 0x1843520, 0x230, 0x5323a62dc5cffc11ULL)) {
+        if (!WeChatIntel::matches(base, {layout.create, layout.snapshot, layout.assign, layout.destroy,
+                                          layout.batch, layout.subscribe})) {
             NSLog(@"[RevokeForward] media unavailable: incompatible build");
             return;
         }
-        api.create = reinterpret_cast<decltype(api.create)>(base + 0x8D9460);
-        api.snapshot = reinterpret_cast<decltype(api.snapshot)>(base + 0x4835980);
-        api.assign = reinterpret_cast<decltype(api.assign)>(base + 0x48ABFE0);
-        api.destroy = reinterpret_cast<decltype(api.destroy)>(base + 0x48AD1B0);
-        api.batch = reinterpret_cast<decltype(api.batch)>(base + 0x3D100D0);
-        api.subscribe = reinterpret_cast<decltype(api.subscribe)>(base + 0x1843520);
+        api.create = layout.create.at<decltype(api.create)>(base);
+        api.snapshot = layout.snapshot.at<decltype(api.snapshot)>(base);
+        api.assign = layout.assign.at<decltype(api.assign)>(base);
+        api.destroy = layout.destroy.at<decltype(api.destroy)>(base);
+        api.batch = layout.batch.at<decltype(api.batch)>(base);
+        api.subscribe = layout.subscribe.at<decltype(api.subscribe)>(base);
     });
     return api.subscribe ? &api : nullptr;
 }
@@ -131,9 +128,10 @@ static YMRevokeMediaSubmission prepare(const MediaAPI &api, const void *wrap, ui
 }
 } // namespace
 
-YMRevokeMediaSubmission YMPrepareRevokeMedia270604(uintptr_t slide, uintptr_t wrap, uint32_t type) {
+YMRevokeMediaSubmission YMPrepareRevokeMedia(uintptr_t slide, uintptr_t wrap, uint32_t type,
+                                              const WeChatIntel::Layout &layout) {
     if (!wrap || !YMVerifiedWeChatAccount().length) return nil;
-    const MediaAPI *api = apiForImage(slide);
+    const MediaAPI *api = apiForImage(slide, layout);
     if (!api) return nil;
     return prepare(*api, reinterpret_cast<const void *>(wrap), type);
 }
