@@ -45,6 +45,20 @@ int main(int argc, char **argv) {
         assert(matches(base, {v.create, v.snapshot, v.assign, v.destroy, v.batch, v.subscribe}));
         assert(matches(base, {v.addAction, v.stickerMenu, v.stickerCreate, v.stickerStart,
                               v.stickerCallback, v.stickerRelease, v.wxgf, v.wxgfStubs}));
+        const auto &fav = favorites270861;
+        assert(matches(base, {fav.service, fav.key, fav.page, fav.lookup, fav.release, fav.receive, fav.grid, fav.preview}));
+        // 收藏键与网格取数调用必须来自同一个已适配的切片。
+        assert(!memcmp(reinterpret_cast<const void *>(base + 0x83268E9), "xWechat-Fav-Emoticon", 21));
+        assert(0x1156DF4 + disp32(0x1156DF0) == 0x83268E9);
+        assert(0x117B766 + disp32(0x117B762) == fav.service.va);
+        assert(0x117B78D + disp32(0x117B789) == fav.page.va);
+        assert(0x11590AE + disp32(0x11590AA) == fav.lookup.va);
+        assert((read(0x117B894) & 0xFFFFFFFF) == 0x10488B48);
+        assert(0x116AD89 + disp32(0x116AD85) == v.stickerCreate.va);
+        for (auto model : {fav.dataTable, fav.md5Table, v.stickerDataTable, fav.searchTable}) {
+            assert(read(read(model - 8) + 0x10) == 0x8D0E948);
+            assert(read(model + 0x18) == 0x504F010);
+        }
         assert(matches(base, {v.voiceMenu, v.voicePopulate, v.voiceOwner, v.voiceModel, v.voicePlayer,
                               v.voiceCached, v.voiceLoad, v.voiceTask, v.voiceSubscribe, v.voiceObserver,
                               v.voiceDecode, v.opusRate, v.opus, v.silk}));

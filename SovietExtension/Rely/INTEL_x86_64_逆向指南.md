@@ -585,6 +585,42 @@ clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include
 安装后已核对主程序与插件签名，主程序沙盒权限与原版相同。真实群聊文字和表情撤回均
 触发 `+0x268` 标志清除和详细灰条插入，两次本人说明均包含群名，表情转发任务已被微信接受。
 
+### 4.2.2 / 270861 导出收藏表情
+
+爱心页的数据源是 `EmoticonDataStore` 中的 `xWechat-Fav-Emoticon`。
+微信可能在登录时已经加载列表，后来注册的订阅者会错过首次通知。导出时直接使用网格的取数方法，
+不依赖新通知，不扫描聊天缓存，不触发转发。列表和原图加载分别校验，其他版本不启用此入口。
+
+| Intel 地址 | 作用 |
+| --- | --- |
+| `0x1157120`、`0x1156DC0` | 当前表情界面服务、爱心页常量 |
+| `0x11590A0`、`0x114F7B0` | 从该服务按页名查询有序列表 |
+| `0x1151080`、`0x117B761` | 对照爱心页构建及网格取数逻辑，核对包装对象与原图模型 |
+| `0x116ACC0` | 收藏表情预览，沿用与聊天表情相同的原图加载入口 |
+| `0x252100` | 释放本次取得的 Qt 列表 |
+
+只在爱心页返回的条目中，按预览支持的模型核对 `EmoticonDataInfo`、`EmoticonMd5Info`、
+`EmoticonMsgInfo`、`EmoticonSearchInfo`。只校验单条聊天消息的 `EmoticonMsgInfo` 会拒绝收藏页中的其他类型。
+
+在主线程复制 `EmoticonWrap` 中的原图模型，核对类型后释放列表。每次只向微信请求一张，
+在后台校验格式并保存。原图服务与 WXGF 转换沿用 `StickerLoader.h`。超时回调和重复回调按请求序号丢弃。
+退出登录、切换账号或停止时不再发起下一次请求。仅记录数量，文件名只含序号和扩展名。
+
+在仓库根目录运行模拟测试，另用上方的 `WeChatIntelTests` 核对当前微信切片。
+
+```bash
+test_dir=$(mktemp -d)
+src=SovietExtension/SovietExtension
+clang -fobjc-arc -fblocks -Wno-deprecated-declarations -I "$src" \
+    -c "$src/StickerSave.m" -o "$test_dir/save.o" &&
+clang++ -std=c++20 -stdlib=libc++ -isystem "$(xcrun --show-sdk-path)/usr/include/c++/v1" \
+    -fobjc-arc -fblocks -I "$src" -framework AppKit -framework Foundation -framework ImageIO \
+    "$test_dir/save.o" SovietExtension/Tests/StickerFavoritesTests.mm -o "$test_dir/fav-tests" &&
+    "$test_dir/fav-tests"
+```
+
+实机验收时对照爱心页顺序，检查文件数、失败清单、动图帧数和文件能否逐帧解码。
+
 ## 需要逆向填入的字段
 
 文件：`SovietExtension/RevokePatch.mm`，`#elif defined(__x86_64__)` 分支下对应版本的 profile。

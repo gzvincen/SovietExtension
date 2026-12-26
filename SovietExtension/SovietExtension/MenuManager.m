@@ -12,6 +12,7 @@
 #import "AutoLogin.h"
 #import "RevokeForward.h"
 #import "MainWindowCapture.h"
+#import "StickerFavorites.h"
 
 // 运行时开/关表情抓取(定义在 RevokePatch.mm, 不需重启)。
 extern void YMEmojiSetCaptureEnabled(BOOL enabled);
@@ -42,6 +43,12 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
 - (BOOL)validateMenuItem:(NSMenuItem *)menuItem
 {
     SEL action = [menuItem action];
+#if defined(__x86_64__)
+    if (action == @selector(onExportStickers:)) {
+        menuItem.title = [YMStickerFavorites menuTitle];
+        return [YMStickerFavorites available];
+    }
+#endif
     if (action == @selector(onForwardRevoke:)) {
         menuItem.state = [YMRevokeForward enabled] ? NSControlStateValueOn : NSControlStateValueOff;
         return [YMRevokeForward available];
@@ -94,6 +101,10 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
                                                      action:@selector(onMainWindowCapture:)
                                                      target:self keyEquivalent:@"" state:NO];
     captureMenu.toolTip = @"按账号保存。开启后，其他应用截图、录屏、投屏或共享屏幕时可看到微信主窗口。";
+    NSMenuItem *favoritesMenu = [NSMenuItem menuItemWithTitle:[YMStickerFavorites menuTitle]
+                                                       action:@selector(onExportStickers:)
+                                                       target:self keyEquivalent:@"" state:NO];
+    favoritesMenu.toolTip = @"将当前账号爱心页中的表情按顺序保存到新文件夹，不发送消息。";
 #endif
 
     BOOL captureOn = [[NSUserDefaults standardUserDefaults] boolForKey:kEmojiCapture];
@@ -134,6 +145,7 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
         autoLoginMenu,
 #if defined(__x86_64__)
         captureMenu,
+        favoritesMenu,
 #endif
         emojiCaptureMenu,
         viewEmojiSourceMenu,
@@ -151,6 +163,13 @@ extern void YMEmojiSetCaptureEnabled(BOOL enabled);
 }
 
 #pragma mark - Menu Actions
+
+#if defined(__x86_64__)
+- (void)onExportStickers:(NSMenuItem *)item
+{
+    [YMStickerFavorites exportOrCancel];
+}
+#endif
 
 - (void)onAntiUpdate:(NSMenuItem *)item
 {

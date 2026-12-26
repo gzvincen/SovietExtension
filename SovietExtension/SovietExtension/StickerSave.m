@@ -20,7 +20,7 @@ static NSURL *YMStickerURL(NSString *source) {
 }
 
 // 只检查文件，不重编码。这样 GIF、APNG 和 WebP 都不会丢帧。
-static NSString *YMStickerExtension(NSData *data) {
+NSString *YMStickerExtension(NSData *data) {
     if (!data.length || data.length > YMStickerMaxBytes) return nil;
     CGImageSourceRef image = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
     if (!image) return nil;

@@ -12,6 +12,7 @@
 #import "RevokeMedia.h"
 #if defined(__x86_64__)
 #import "StickerLoader.h"
+#import "StickerFavorites.h"
 #import "WeChatIntel.h"
 #import "VoiceForward.h"
 #import "VoiceSave.h"
@@ -4980,6 +4981,7 @@ static void install() {
     image = &layout;
     if (WeChatIntel::matches(base, {layout.stickerMenu})) {
         loader = StickerMenu::loaderForImage(base, layout);
+        StickerFavorites::prepare(base, layout, loader);
         if (!loader.root) YMLog(@"[StickerSave] native loader unavailable");
         installSlot(base + layout.stickerTable + 0x1C8, populateSticker, base + layout.stickerMenu.va, "StickerSave");
     }

@@ -221,4 +221,23 @@ inline constexpr Layout build270861 = {
     .voiceDescriptor = 0x8A15EE8,
     .cachedVoiceOffset = 0x5A8,
 };
+
+// 仅在 270861 核对过收藏页。与单条右键保存分开校验，其他版本不启用批量入口。
+struct FavoriteLayout {
+    Code service, key, page, lookup, release, receive, grid, preview;
+    uintptr_t dataTable, md5Table, searchTable;
+};
+inline constexpr FavoriteLayout favorites270861 = {
+    .service = {0x1157120, 0x1F0, 0xfec1aa59988e66ffULL},
+    .key = {0x1156DC0, 0x90, 0x0f7925bca75c1829ULL},
+    .page = {0x11590A0, 0x10, 0xc1d724110d0d16f8ULL},
+    .lookup = {0x114F7B0, 0x120, 0xe4f5aa6814598b0bULL},
+    .release = {0x252100, 0xC0, 0xbea31ddd9018710dULL},
+    .receive = {0x1151080, 0x6E0, 0x56804cfa72ccc799ULL},
+    .grid = {0x117B761, 0x14D, 0xffb4802e8e7588c4ULL},
+    .preview = {0x116ACC0, 0x1C0, 0x4cb4cce863cefa27ULL},
+    .dataTable = 0x8D0E968,
+    .md5Table = 0x8D0EA80,
+    .searchTable = 0x8D0EC10,
+};
 } // namespace WeChatIntel

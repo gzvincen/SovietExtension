@@ -102,31 +102,37 @@ static inline Loader loaderForImage(uintptr_t base, const WeChatIntel::Layout &l
     };
 }
 
-static inline bool submit(const Loader &api, const Object &info, Finish finish) {
+static inline Object stickerService(const Loader &api) {
+    auto account = YMWeChatChild(api.root(), 0x68);
+    auto services = YMWeChatChild(account.get(), 0x30);
+    auto descriptor = api.descriptor;
+    return services ? api.service(services.get(), &descriptor) : nullptr;
+}
+
+static inline bool submitBytes(const Loader &api, const Object &info, Callback receive) {
     if (!api.root || !info || !NSThread.isMainThread) return false;
     try {
         // 与聊天视图的初始化顺序一致，确保所有服务对象在提交前保持有效。
-        auto account = YMWeChatChild(api.root(), 0x68);
-        auto services = YMWeChatChild(account.get(), 0x30);
-        if (!services) return false;
-        auto descriptor = api.descriptor;
-        auto service = api.service(services.get(), &descriptor);
+        auto service = stickerService(api);
         if (!service) return false;
         void *request = nullptr;
         api.create(&request, service.get(), info);
         if (!request) return false;
         std::unique_ptr<void *, decltype(api.release)> cleanup(&request, api.release);
         if (reinterpret_cast<decltype(api.start) *>(request)[1] != api.start) return false;
-        Callback receive = [finish, codec = api.codec](const Bytes &bytes) {
-            @autoreleasepool {
-                finish(imageData(codec, bytes));
-            }
-        };
         api.start(request, receive);
         return true;
     } catch (...) {
         return false;
     }
+}
+
+static inline bool submit(const Loader &api, const Object &info, Finish finish) {
+    return submitBytes(api, info, [finish, codec = api.codec](const Bytes &bytes) {
+        @autoreleasepool {
+            finish(imageData(codec, bytes));
+        }
+    });
 }
 
 static inline void save(const Loader &api, const Object &info, NSArray<NSString *> *sources) {
